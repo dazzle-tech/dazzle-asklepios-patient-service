@@ -24,10 +24,10 @@ pacs:
 
 waseel:
   api:
-    base-url: ${WASEEL_API_BASE_URL:https://api.eclaims.waseel.com}
-    username: ${WASEEL_USERNAME:oh621.admin}
-    password: ${WASEEL_PASSWORD:Onehealth@2026}
-    provider-id: ${WASEEL_PROVIDER_ID:104834}
+    base-url: ${WASEEL_API_BASE_URL:https://api.stg-eclaims.waseel.com}
+    username: ${WASEEL_USERNAME:abh706}
+    password: ${WASEEL_PASSWORD:abhclm706}
+    provider-id: ${WASEEL_PROVIDER_ID:706}
     nphies-id: ${WASEEL_NPHIES_ID:10000000003170}
     system-type: ${WASEEL_SYSTEM_TYPE:1}
     timeout-seconds: 90
@@ -45,6 +45,7 @@ nahdi:
     type-cash: ${NAHDI_PRESCRIPTION_TYPE_CASH:1}
     type-insurance: ${NAHDI_PRESCRIPTION_TYPE_INSURANCE:2}
     item-approval-status: ${NAHDI_ITEM_APPROVAL_STATUS:A}
+    item-cancelled-status: ${NAHDI_ITEM_CANCELLED_STATUS:C}
     item-code-priority: ${NAHDI_ITEM_CODE_PRIORITY:SFDA}
 
 application:
@@ -59,6 +60,7 @@ application:
       refund-endpoint: /api/payments/performTransaction
       reversal-endpoint: /api/payments/performTransaction
       register-endpoint: /api/terminals/register
+      terminal-by-serial-number-endpoint: ${NAMI_TERMINAL_BY_SERIAL_NUMBER_ENDPOINT:/api/terminals/terminalBySerialNo/{terminalSerialNumber}}
       webhook-generate-url-endpoint: ${NAMI_WEBHOOK_GENERATE_URL_ENDPOINT:/api/webhooks/generate-url}
       webhook-register-endpoint: ${NAMI_WEBHOOK_REGISTER_ENDPOINT:/api/webhooks/register}
       webhook-base-url: ${NAMI_WEBHOOK_BASE_URL:https://api-tst.onehealth.com.sa}

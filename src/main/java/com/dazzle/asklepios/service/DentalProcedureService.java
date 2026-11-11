@@ -11,6 +11,8 @@ import com.dazzle.asklepios.domain.PatientServiceAndProduct;
 import com.dazzle.asklepios.domain.enumeration.BillingItemTypes;
 import com.dazzle.asklepios.domain.enumeration.Currency;
 import com.dazzle.asklepios.domain.enumeration.ServiceSource;
+import com.dazzle.asklepios.domain.enumeration.PaymentStatus;
+import com.dazzle.asklepios.domain.enumeration.FdiToothNumber;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
 import com.dazzle.asklepios.integration.waseel.service.EncounterPreAuthorizationSyncService;
 import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationResolutionService;
@@ -44,7 +46,9 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
 
@@ -168,7 +172,9 @@ public class DentalProcedureService {
             PatientServiceAndProduct serviceBilling =
                     createServiceBillingItemIfExists(saved, setupService, dto.notes(), dto.surface());
 
-            completeDentalBillingFlow(encounter, procedureBilling, serviceBilling);
+            saved.setPreAuthorizationPending(
+                    completeDentalBillingFlow(encounter, procedureBilling, serviceBilling)
+            );
 
             return saved;
         } catch (DataIntegrityViolationException | JpaSystemException e) {
@@ -240,7 +246,9 @@ public class DentalProcedureService {
             PatientServiceAndProduct serviceBilling =
                     createServiceBillingItemIfExists(updated, setupService, dto.notes(), dto.surface());
 
-            completeDentalBillingFlow(updated.getEncounter(), procedureBilling, serviceBilling);
+            updated.setPreAuthorizationPending(
+                    completeDentalBillingFlow(updated.getEncounter(), procedureBilling, serviceBilling)
+            );
 
             return updated;
         } catch (DataIntegrityViolationException | JpaSystemException e) {
@@ -413,7 +421,7 @@ public class DentalProcedureService {
         return DentalProcedure.builder()
                 .patient(patient)
                 .encounter(encounter)
-                .toothNumber(dto.toothNumber())
+                .toothNumbers(normalizeToothNumbers(dto.toothNumbers(), patient))
                 .surface(dto.surface())
                 .anesthesiaUsed(dto.anesthesiaUsed())
                 .dose(dto.dose())
@@ -423,12 +431,14 @@ public class DentalProcedureService {
                 .serviceId(dto.serviceId())
                 .cdtCodeId(dto.cdtCodeId())
                 .notes(dto.notes())
+                .informedConsentObtained(Boolean.TRUE.equals(dto.informedConsentObtained()))
+                .treatmentOutcome(blankToNull(dto.treatmentOutcome()))
                 .cancelled(false)
                 .build();
     }
 
     private void updateDentalProcedureFields(DentalProcedure entity, DentalProcedureUpdateDTO dto) {
-        entity.setToothNumber(dto.toothNumber());
+        entity.setToothNumbers(normalizeToothNumbers(dto.toothNumbers(), entity.getPatient()));
         entity.setSurface(dto.surface());
         entity.setAnesthesiaUsed(dto.anesthesiaUsed());
         entity.setDose(dto.dose());
@@ -438,6 +448,16 @@ public class DentalProcedureService {
         entity.setServiceId(dto.serviceId());
         entity.setCdtCodeId(dto.cdtCodeId());
         entity.setNotes(dto.notes());
+        entity.setInformedConsentObtained(Boolean.TRUE.equals(dto.informedConsentObtained()));
+        entity.setTreatmentOutcome(blankToNull(dto.treatmentOutcome()));
+    }
+
+    private String blankToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private PatientServiceAndProduct createProcedureBillingItem(
@@ -485,7 +505,7 @@ public class DentalProcedureService {
         BigDecimal unitPrice = setupProcedure.price();
         Long quantity = 1L;
         BigDecimal totalAmount = unitPrice.multiply(BigDecimal.valueOf(quantity));
-        String billingNotes = buildBillingNotesValue(notes, surface);
+        String billingNotes = buildBillingNotesValue(notes, surface, dentalProcedure.getToothNumbers());
 
         PatientServiceAndProduct.PatientServiceAndProductBuilder builder = PatientServiceAndProduct.builder()
                 .patientId(dentalProcedure.getPatient().getId())
@@ -530,7 +550,7 @@ public class DentalProcedureService {
         BigDecimal unitPrice =setupService.price();
         Long quantity = 1L;
         BigDecimal totalAmount = unitPrice.multiply(BigDecimal.valueOf(quantity));
-        String billingNotes = buildBillingNotesValue(notes, surface);
+        String billingNotes = buildBillingNotesValue(notes, surface, dentalProcedure.getToothNumbers());
 
         PatientServiceAndProduct.PatientServiceAndProductBuilder builder = PatientServiceAndProduct.builder()
                 .patientId(dentalProcedure.getPatient().getId())
@@ -640,9 +660,64 @@ public class DentalProcedureService {
         patientServiceAndProductRepository.flush();
     }
 
-    private String buildBillingNotesValue(String notesValue, String surface) {
+    private List<String> normalizeToothNumbers(List<String> toothNumbers, Patient patient) {
+        List<String> requested = toothNumbers == null
+                ? List.of()
+                : toothNumbers.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .distinct()
+                .toList();
+
+        if (requested.isEmpty()) {
+            throw new BadRequestAlertException(
+                    "At least one tooth number is required",
+                    "dentalProcedure",
+                    "toothNumbersRequired"
+            );
+        }
+
+        FdiToothNumber.Dentition dentition = FdiToothNumber.dentitionFor(
+                patient == null ? null : patient.getDateOfBirth()
+        );
+        List<String> normalized = new ArrayList<>();
+
+        for (String code : requested) {
+            FdiToothNumber tooth = FdiToothNumber.fromCode(code);
+            if (tooth == null || tooth.dentition() != dentition) {
+                throw new BadRequestAlertException(
+                        "Tooth " + code + " is not valid for this patient's age.",
+                        "dentalProcedure",
+                        "toothNumberNotAllowedForAge"
+                );
+            }
+            normalized.add(tooth.code());
+        }
+
+        return normalized;
+    }
+
+    private String formatToothNumbers(List<String> toothNumbers) {
+        if (toothNumbers == null || toothNumbers.isEmpty()) {
+            return "";
+        }
+
+        return toothNumbers.stream()
+                .map(tooth -> tooth.startsWith("Tooth") ? tooth.replaceFirst("^Tooth", "") : tooth)
+                .collect(Collectors.joining(", "));
+    }
+
+    private String buildBillingNotesValue(String notesValue, String surface, List<String> toothNumbers) {
         String notes = notesValue == null ? "" : notesValue.trim();
         String surfaceValue = surface == null ? "" : surface.trim();
+        String teeth = formatToothNumbers(toothNumbers);
+
+        if (!teeth.isBlank()) {
+            notes = notes.isBlank()
+                    ? "Teeth: " + teeth
+                    : notes + " | Teeth: " + teeth;
+        }
 
         if (!surfaceValue.isBlank()) {
             notes = notes.isBlank()
@@ -689,7 +764,10 @@ public class DentalProcedureService {
         );
     }
 
-    private void completeDentalBillingFlow(
+    /**
+     * @return true when a billing line waits for pre-authorization
+     */
+    private boolean completeDentalBillingFlow(
             PatientEncounter encounter,
             PatientServiceAndProduct procedureBilling,
             PatientServiceAndProduct serviceBilling
@@ -718,12 +796,21 @@ public class DentalProcedureService {
             } catch (BadRequestAlertException ex) {
                 throw mapPreAuthorizationFailure(ex);
             }
-            return;
+            return true;
         }
 
         for (PatientServiceAndProduct item : items) {
             billDentalItem(item, encounter);
         }
+
+        // Billing can hold a line for pre-approval (coverage contract limit).
+        return items.stream().anyMatch(this::isHeldForPreAuthorization);
+    }
+
+    private boolean isHeldForPreAuthorization(PatientServiceAndProduct item) {
+        return patientServiceAndProductRepository.findById(item.getId())
+                .map(saved -> saved.getPaymentStatus() == PaymentStatus.SKIPPED_PENDING_PRE_AUTH)
+                .orElse(false);
     }
 
     private void billDentalItem(

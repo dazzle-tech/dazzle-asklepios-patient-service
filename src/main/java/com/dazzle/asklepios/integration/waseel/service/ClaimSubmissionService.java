@@ -1,5 +1,7 @@
 package com.dazzle.asklepios.integration.waseel.service;
 
+import com.dazzle.asklepios.domain.ClaimEncounterCopyDiagnosticOrderTestReport;
+import com.dazzle.asklepios.domain.ClaimEncounterCopyDiagnosticOrderTestResult;
 import com.dazzle.asklepios.domain.ClaimItem;
 import com.dazzle.asklepios.domain.ClaimRequest;
 import com.dazzle.asklepios.domain.DiagnosticOrderTest;
@@ -31,6 +33,8 @@ import com.dazzle.asklepios.integration.waseel.dto.claim.WaseelClaimUploadRespon
 import com.dazzle.asklepios.integration.waseel.event.InsuranceInvoiceIssuedEvent;
 import com.dazzle.asklepios.client.setup.dto.NphiesPayerDTO;
 import com.dazzle.asklepios.client.setup.dto.PayorDTO;
+import com.dazzle.asklepios.repository.ClaimEncounterCopyDiagnosticOrderTestReportRepository;
+import com.dazzle.asklepios.repository.ClaimEncounterCopyDiagnosticOrderTestResultRepository;
 import com.dazzle.asklepios.repository.ClaimItemRepository;
 import com.dazzle.asklepios.repository.ClaimRequestRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestRepository;
@@ -114,6 +118,8 @@ public class ClaimSubmissionService {
     private final FinancialDocumentItemRepository financialDocumentItemRepository;
     private final PatientServiceAndProductRepository patientServiceAndProductRepository;
     private final DiagnosticOrderTestRepository diagnosticOrderTestRepository;
+    private final ClaimEncounterCopyDiagnosticOrderTestResultRepository claimEncounterCopyDiagnosticOrderTestResultRepository;
+    private final ClaimEncounterCopyDiagnosticOrderTestReportRepository claimEncounterCopyDiagnosticOrderTestReportRepository;
     private final WaseelClaimClassification waseelClaimClassification;
     private final PatientActivityService patientActivityService;
 
@@ -138,6 +144,8 @@ public class ClaimSubmissionService {
             FinancialDocumentItemRepository financialDocumentItemRepository,
             PatientServiceAndProductRepository patientServiceAndProductRepository,
             DiagnosticOrderTestRepository diagnosticOrderTestRepository,
+            ClaimEncounterCopyDiagnosticOrderTestResultRepository claimEncounterCopyDiagnosticOrderTestResultRepository,
+            ClaimEncounterCopyDiagnosticOrderTestReportRepository claimEncounterCopyDiagnosticOrderTestReportRepository,
             WaseelClaimClassification waseelClaimClassification,
             PatientActivityService patientActivityService
     ) {
@@ -161,6 +169,8 @@ public class ClaimSubmissionService {
         this.financialDocumentItemRepository = financialDocumentItemRepository;
         this.patientServiceAndProductRepository = patientServiceAndProductRepository;
         this.diagnosticOrderTestRepository = diagnosticOrderTestRepository;
+        this.claimEncounterCopyDiagnosticOrderTestResultRepository = claimEncounterCopyDiagnosticOrderTestResultRepository;
+        this.claimEncounterCopyDiagnosticOrderTestReportRepository = claimEncounterCopyDiagnosticOrderTestReportRepository;
         this.waseelClaimClassification = waseelClaimClassification;
         this.patientActivityService = patientActivityService;
     }
@@ -363,9 +373,15 @@ public class ClaimSubmissionService {
 
         Instant from = fromDate != null ? fromDate : Instant.EPOCH;
         Instant to = toDate != null ? toDate : Instant.parse("9999-12-31T00:00:00Z");
-        List<String> nphiesIds = resolvePayerNphiesIds(payorId, payerNphiesId);
-        boolean useNphiesFilter = nphiesIds.stream().anyMatch(this::isNphiesCode);
-        Long resolvedPayorId = payorId != null ? payorId : -1L;
+        Long linkedPayorId = payorHelper.resolvePayorId(payorId, payerNphiesId);
+        Long resolvedPayorId = linkedPayorId != null
+                ? linkedPayorId
+                : (payorId != null && payorId > 0 ? payorId : -1L);
+        List<String> nphiesIds = resolvePayerNphiesIds(
+                linkedPayorId != null ? linkedPayorId : payorId,
+                payerNphiesId
+        );
+        boolean useNphiesFilter = nphiesIds.stream().anyMatch(id -> id != null && !id.isBlank());
 
         String mrn = claimSearchToken(medicalRecordNumber);
         String encounterNo = claimSearchToken(encounterNumber);
@@ -645,24 +661,21 @@ public class ClaimSubmissionService {
                 .map(PatientEncounter::getPatientInsuranceId)
                 .flatMap(patientInsuranceRepository::findById)
                 .map(insurance -> {
-                    if (useNphiesFilter) {
-                        String insuranceNphiesId = insurance.getPayerNphiesId();
-                        return insuranceNphiesId != null
-                                && nphiesIds.contains(insuranceNphiesId.toLowerCase(java.util.Locale.ROOT));
-                    }
-
-                    return selectedPayorId != null
+                    Long linkedPayorId = payorHelper.resolvePayorId(
+                            insurance.getPayorId(),
+                            insurance.getPayerNphiesId()
+                    );
+                    boolean samePayor = selectedPayorId != null
                             && selectedPayorId > 0
-                            && selectedPayorId.equals(insurance.getPayorId());
+                            && (selectedPayorId.equals(insurance.getPayorId())
+                            || selectedPayorId.equals(linkedPayorId));
+                    String insuranceNphiesId = insurance.getPayerNphiesId();
+                    boolean sameCompany = useNphiesFilter
+                            && insuranceNphiesId != null
+                            && nphiesIds.contains(insuranceNphiesId.toLowerCase(java.util.Locale.ROOT));
+                    return samePayor || sameCompany;
                 })
                 .orElse(false);
-    }
-
-    private boolean isNphiesCode(String value) {
-        if (value == null || value.isBlank()) {
-            return false;
-        }
-        return value.chars().anyMatch(ch -> !Character.isDigit(ch));
     }
 
     private String resolveEncounterPayerNphiesId(Long encounterId) {
@@ -679,15 +692,10 @@ public class ClaimSubmissionService {
         return patientEncounterRepository.findById(encounterId)
                 .map(PatientEncounter::getPatientInsuranceId)
                 .flatMap(patientInsuranceRepository::findById)
-                .map(insurance -> {
-                    if (insurance.getPayorId() != null) {
-                        return insurance.getPayorId();
-                    }
-
-                    NphiesPayerDTO nphiesPayer =
-                            nphiesPayerHelper.findByNphiesId(insurance.getPayerNphiesId());
-                    return nphiesPayer == null ? null : nphiesPayer.id();
-                })
+                .map(insurance -> payorHelper.resolvePayorId(
+                        insurance.getPayorId(),
+                        insurance.getPayerNphiesId()
+                ))
                 .orElse(null);
     }
 
@@ -794,6 +802,7 @@ public class ClaimSubmissionService {
                 .collect(Collectors.toMap(Patient::getId, Function.identity()));
 
         Set<Long> unapprovedOrderTestIds = unapprovedDiagnosticOrderTestIds(productsById.values());
+        Set<Long> serviceProductIdsWithResult = serviceProductIdsWithClaimResult(productsById.values());
         Map<Long, ClaimRequest> latestClaims = latestClaimByInvoice(invoiceIds);
 
         List<PendingClaimInvoiceResponse> results = new ArrayList<>();
@@ -849,7 +858,8 @@ public class ClaimSubmissionService {
                     subType,
                     matchingItems.size(),
                     matchingNet.setScale(2, RoundingMode.HALF_UP),
-                    !hasUnapprovedDiagnosticResult(matchingItems, productsById, unapprovedOrderTestIds),
+                    !hasUnapprovedDiagnosticResult(
+                            matchingItems, productsById, unapprovedOrderTestIds, serviceProductIdsWithResult),
                     rejectedClaim(latestClaims.get(invoice.getId())),
                     rejectionMessage(latestClaims.get(invoice.getId()))
             ));
@@ -895,7 +905,8 @@ public class ClaimSubmissionService {
     private boolean hasUnapprovedDiagnosticResult(
             List<FinancialDocumentItem> items,
             Map<Long, PatientServiceAndProduct> productsById,
-            Set<Long> unapprovedOrderTestIds
+            Set<Long> unapprovedOrderTestIds,
+            Set<Long> serviceProductIdsWithResult
     ) {
         return items.stream()
                 .map(item -> item.getPatientServiceProductId() == null
@@ -903,7 +914,36 @@ public class ClaimSubmissionService {
                         : productsById.get(item.getPatientServiceProductId()))
                 .filter(this::isDiagnosticItem)
                 .anyMatch(product -> product.getSourceId() == null
-                        || unapprovedOrderTestIds.contains(product.getSourceId()));
+                        ? !serviceProductIdsWithResult.contains(product.getId())
+                        : unapprovedOrderTestIds.contains(product.getSourceId()));
+    }
+
+    /**
+     * Laboratory / radiology lines ordered from Service and Products have no order test to approve.
+     * A result or report entered for them on the claim encounter copy counts as approved.
+     */
+    private Set<Long> serviceProductIdsWithClaimResult(Collection<PatientServiceAndProduct> products) {
+        List<Long> serviceProductIds = products.stream()
+                .filter(this::isDiagnosticItem)
+                .filter(product -> product.getSourceId() == null)
+                .map(PatientServiceAndProduct::getId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (serviceProductIds.isEmpty()) {
+            return Set.of();
+        }
+
+        Set<Long> withResult = new HashSet<>();
+        claimEncounterCopyDiagnosticOrderTestResultRepository.findByPatientServiceProductIdIn(serviceProductIds)
+                .stream()
+                .map(ClaimEncounterCopyDiagnosticOrderTestResult::getPatientServiceProductId)
+                .forEach(withResult::add);
+        claimEncounterCopyDiagnosticOrderTestReportRepository.findByPatientServiceProductIdIn(serviceProductIds)
+                .stream()
+                .map(ClaimEncounterCopyDiagnosticOrderTestReport::getPatientServiceProductId)
+                .forEach(withResult::add);
+        return withResult;
     }
 
     private Set<Long> invoicesWithUnapprovedDiagnosticResults(
@@ -933,6 +973,7 @@ public class ClaimSubmissionService {
                 .collect(Collectors.toMap(PatientServiceAndProduct::getId, Function.identity(), (a, b) -> a));
 
         Set<Long> unapprovedOrderTestIds = unapprovedDiagnosticOrderTestIds(productsById.values());
+        Set<Long> serviceProductIdsWithResult = serviceProductIdsWithClaimResult(productsById.values());
         Set<Long> blocked = new HashSet<>();
         itemsByInvoiceId.forEach((invoiceId, items) -> {
             List<FinancialDocumentItem> claimItems = items.stream()
@@ -943,7 +984,8 @@ public class ClaimSubmissionService {
                             claimType
                     ))
                     .toList();
-            if (hasUnapprovedDiagnosticResult(claimItems, productsById, unapprovedOrderTestIds)) {
+            if (hasUnapprovedDiagnosticResult(
+                    claimItems, productsById, unapprovedOrderTestIds, serviceProductIdsWithResult)) {
                 blocked.add(invoiceId);
             }
         });
@@ -1023,7 +1065,7 @@ public class ClaimSubmissionService {
                 ? null
                 : String.join(",", claimModel.preAuthRefNo());
 
-           ClaimRequest claimRequest = ClaimRequest.builder
+        ClaimRequest claimRequest = ClaimRequest.builder
 
 
 
@@ -1056,7 +1098,7 @@ public class ClaimSubmissionService {
 
 
 
-                           ()
+                        ()
                 .patientId(invoice.getPatientId())
                 .encounterId(invoice.getEncounterId())
                 .financialDocumentId(invoice.getId())
