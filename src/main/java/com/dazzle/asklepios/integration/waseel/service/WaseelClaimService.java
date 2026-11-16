@@ -312,7 +312,15 @@ public class WaseelClaimService {
                     String.class
             );
             String responseBody = response.getBody();
-            return responseBody == null || responseBody.isBlank() ? null : objectMapper.readTree(responseBody);
+            if (responseBody == null || responseBody.isBlank()) {
+                return null;
+            }
+            if (!isJson(responseBody)) {
+                log.info("[CLAIM_SEARCH] No claims returned payerNphiesId={} from={} to={} message={}",
+                        payerNphiesId, fromDate, toDate, responseBody.trim());
+                return null;
+            }
+            return objectMapper.readTree(responseBody);
         } catch (HttpStatusCodeException ex) {
             logWaseelError("CLAIM_SEARCH", ex, null);
             throw ex;
@@ -351,6 +359,14 @@ public class WaseelClaimService {
             logWaseelError("CLAIM_SEARCH", ex, null);
             throw ex;
         }
+    }
+
+    /**
+     * Waseel answers a claim search without matches with a plain text message instead of JSON.
+     */
+    private boolean isJson(String body) {
+        String trimmed = body.trim();
+        return trimmed.startsWith("{") || trimmed.startsWith("[");
     }
 
     private HttpHeaders buildHeaders(String token) {

@@ -80,7 +80,7 @@ public class ClaimStatusRefreshService {
                 String searchBody = waseelClaimService.searchClaimByProvClaimNo(claim.getProvClaimNo());
                 errors.addAll(parseWaseelErrors(searchBody));
                 claimSearch = readTree(searchBody);
-                claim.setResponseJson(mergeResponseJson(claim.getResponseJson(), searchBody));
+                claim.setResponseJson(mergeResponseJson(claim.getResponseJson(), "claimSearch", searchBody));
             } catch (HttpStatusCodeException ex) {
                 log.warn(
                         "[CLAIM_REFRESH] Claim search failed claimId={} provClaimNo={} status={}",
@@ -124,9 +124,10 @@ public class ClaimStatusRefreshService {
 
     /**
      * Applies one claim search from Waseel to the given claims (id to provClaimNo). Claims are matched by provClaimNo;
-     * only the claims Waseel returned are loaded, and a claim it did not return is left unchanged. Only claims whose status or approved amount changed are saved.
+     * only the claims Waseel returned are loaded, and a claim it did not return is left unchanged. Each returned claim keeps
+     * Waseel's result as received under {@code claimTrackingSearch} in its response JSON.
      *
-     * @return number of claims updated
+     * @return number of claims whose status or approved amount changed
      */
     @Transactional
     public int applySearchResults(Map<Long, String> provClaimNoById, JsonNode searchResults) {
@@ -139,15 +140,21 @@ public class ClaimStatusRefreshService {
             return 0;
         }
 
+        List<ClaimRequest> returned = new ArrayList<>();
         List<ClaimRequest> changed = new ArrayList<>();
         for (ClaimRequest claim : claimRequestRepository.findAllById(returnedIds)) {
             JsonNode result = resultsByProvClaimNo.get(provClaimNoKey(claim.getProvClaimNo()));
-            if (result != null && applySearchResult(claim, result)) {
+            if (result == null) {
+                continue;
+            }
+            claim.setResponseJson(mergeResponseJson(claim.getResponseJson(), "claimTrackingSearch", result.toString()));
+            returned.add(claim);
+            if (applySearchResult(claim, result)) {
                 changed.add(claim);
             }
         }
 
-        claimRequestRepository.saveAll(changed);
+        claimRequestRepository.saveAll(returned);
         changed.forEach(patientActivityService::recordClaimStatus);
         return changed.size();
     }
@@ -673,7 +680,7 @@ public class ClaimStatusRefreshService {
         return deduped;
     }
 
-    private String mergeResponseJson(String existing, String searchBody) {
+    private String mergeResponseJson(String existing, String key, String searchBody) {
         if (searchBody == null || searchBody.isBlank()) {
             return existing;
         }
@@ -686,7 +693,7 @@ public class ClaimStatusRefreshService {
             if (existingNode.isObject()) {
                 var merged = objectMapper.createObjectNode();
                 merged.setAll((com.fasterxml.jackson.databind.node.ObjectNode) existingNode);
-                merged.set("claimSearch", searchNode);
+                merged.set(key, searchNode);
                 return objectMapper.writeValueAsString(merged);
             }
             return objectMapper.writeValueAsString(searchNode);
