@@ -591,7 +591,7 @@ public class ClaimSubmissionService {
 
         List<ClaimRequest> returnable = new ArrayList<>();
         for (ClaimRequest claim : claimRequestRepository.findAllById(ids)) {
-            if (claim.getStatus() != null && ACTIVE_STATUSES.contains(claim.getStatus())) {
+            if (canReturnForResubmit(claim)) {
                 claim.setStatus(ClaimStatus.DRAFT);
                 claim.setSettlementNo(null);
                 claim.setMessage("Returned to the monthly claim batch for resubmit");
@@ -605,7 +605,7 @@ public class ClaimSubmissionService {
 
         if (returnable.isEmpty()) {
             throw new BadRequestAlertException(
-                    "Only submitting, submitted, or accepted claims can be returned for resubmit",
+                    "Only submitting, submitted, or accepted claims that are not settled can be returned for resubmit",
                     "claim",
                     "claim.notReturnable"
             );
@@ -613,6 +613,11 @@ public class ClaimSubmissionService {
 
         claimRequestRepository.saveAll(returnable);
         return new ClaimReturnForResubmitResponse(returnable.size(), ids.size() - returnable.size());
+    }
+
+    /** Submitting, submitted or accepted claims whose account is not settled go back to the monthly batch. */
+    public static boolean canReturnForResubmit(ClaimRequest claim) {
+        return claim.getSettledAt() == null && claim.getStatus() != null && ACTIVE_STATUSES.contains(claim.getStatus());
     }
 
     private FinancialDocument loadClaimableInsuranceInvoice(Long financialDocumentId) {
@@ -637,6 +642,14 @@ public class ClaimSubmissionService {
                     "Invoice " + invoice.getDocumentNumber() + " is not finalized for claim submission.",
                     "claim",
                     "invoice.notFinalized"
+            );
+        }
+
+        if (claimRequestRepository.existsByFinancialDocumentIdAndSettledAtIsNotNull(invoice.getId())) {
+            throw new BadRequestAlertException(
+                    "Invoice " + invoice.getDocumentNumber() + " has a settled claim account and cannot be resubmitted.",
+                    "claim",
+                    "invoice.settled"
             );
         }
 

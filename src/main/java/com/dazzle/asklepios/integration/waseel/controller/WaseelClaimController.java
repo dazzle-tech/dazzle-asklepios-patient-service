@@ -5,6 +5,8 @@ import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimSubType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
+import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimAccountSettlementRequest;
+import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimAccountSettlementResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimBatchSubmitRequest;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingCriteria;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimBatchSubmitResponse;
@@ -13,12 +15,15 @@ import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimReturnForResubmitR
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimSubmissionResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingSyncResponse;
+import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimWaseelResponseLogResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.PendingClaimInvoiceResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.WaseelClaimUploadResponse;
+import com.dazzle.asklepios.integration.waseel.service.ClaimAccountSettlementService;
 import com.dazzle.asklepios.integration.waseel.service.ClaimStatusRefreshService;
 import com.dazzle.asklepios.integration.waseel.service.ClaimSubmissionService;
 import com.dazzle.asklepios.integration.waseel.service.ClaimTrackingService;
 import com.dazzle.asklepios.integration.waseel.service.ClaimTrackingSyncService;
+import com.dazzle.asklepios.integration.waseel.service.ClaimWaseelResponseLogService;
 import com.dazzle.asklepios.integration.waseel.service.WaseelClaimService;
 import com.dazzle.asklepios.web.rest.Helper.PaginationUtil;
 import com.dazzle.asklepios.web.rest.errors.NotFoundAlertException;
@@ -54,6 +59,8 @@ public class WaseelClaimController {
     private final ClaimTrackingSyncService claimTrackingSyncService;
     private final ClaimStatusRefreshService claimStatusRefreshService;
     private final WaseelClaimService waseelClaimService;
+    private final ClaimAccountSettlementService claimAccountSettlementService;
+    private final ClaimWaseelResponseLogService claimWaseelResponseLogService;
 
     @GetMapping("/internal/waseel/claims/tracking")
     public ResponseEntity<Page<ClaimTrackingResponse>> getAll(
@@ -69,9 +76,9 @@ public class WaseelClaimController {
             @RequestParam(required = false) String encounterNumber,
             @RequestParam(required = false) String medicalRecordNumber,
             @RequestParam(required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant submittedFrom,
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateFrom,
             @RequestParam(required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant submittedTo,
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateTo,
             @RequestParam(required = false) Long payorId,
             @RequestParam(required = false) String payerNphiesId,
             @RequestParam(required = false) WaseelClaimStatus waseelStatus,
@@ -91,8 +98,8 @@ public class WaseelClaimController {
                         patientId,
                         encounterNumber,
                         medicalRecordNumber,
-                        submittedFrom,
-                        submittedTo,
+                        encounterDateFrom,
+                        encounterDateTo,
                         payorId,
                         payerNphiesId,
                         waseelStatus,
@@ -124,9 +131,9 @@ public class WaseelClaimController {
             @RequestParam(required = false) String encounterNumber,
             @RequestParam(required = false) String medicalRecordNumber,
             @RequestParam(required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant submittedFrom,
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateFrom,
             @RequestParam(required = false)
-            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant submittedTo,
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateTo,
             @RequestParam(required = false) Long payorId,
             @RequestParam(required = false) String payerNphiesId
     ) {
@@ -142,8 +149,8 @@ public class WaseelClaimController {
                 patientId,
                 encounterNumber,
                 medicalRecordNumber,
-                submittedFrom,
-                submittedTo,
+                encounterDateFrom,
+                encounterDateTo,
                 payorId,
                 payerNphiesId,
                 null,
@@ -243,6 +250,24 @@ public class WaseelClaimController {
     public ClaimTrackingResponse refreshClaimStatus(@PathVariable Long id) {
         claimStatusRefreshService.refresh(id);
         return claimTrackingService.findById(id);
+    }
+
+    @GetMapping("/internal/waseel/claims/tracking/{id}/waseel-responses")
+    public List<ClaimWaseelResponseLogResponse> getWaseelResponses(@PathVariable Long id) {
+        return claimWaseelResponseLogService.findByClaim(id);
+    }
+
+    @GetMapping("/internal/waseel/claims/tracking/{id}/account-settlement")
+    public ClaimAccountSettlementResponse getAccountSettlement(@PathVariable Long id) {
+        return claimAccountSettlementService.preview(id);
+    }
+
+    @PostMapping("/internal/waseel/claims/tracking/{id}/account-settlement")
+    public ClaimAccountSettlementResponse settleAccount(
+            @PathVariable Long id,
+            @RequestBody ClaimAccountSettlementRequest request
+    ) {
+        return claimAccountSettlementService.settle(id, request);
     }
 
     private ClaimSubmissionResponse toSubmissionResponse(ClaimRequest claim) {

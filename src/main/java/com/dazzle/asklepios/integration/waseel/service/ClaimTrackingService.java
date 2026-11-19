@@ -2,11 +2,16 @@ package com.dazzle.asklepios.integration.waseel.service;
 
 import com.dazzle.asklepios.domain.ClaimItem;
 import com.dazzle.asklepios.domain.ClaimRequest;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimAccountStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimShortfallResponsibility;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingCriteria;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingItemResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimValidationError;
+import com.dazzle.asklepios.integration.zatca.domain.ZatcaSubmission;
+import com.dazzle.asklepios.integration.zatca.domain.enumeration.ZatcaSubmissionStatus;
+import com.dazzle.asklepios.integration.zatca.repository.ZatcaSubmissionRepository;
 import com.dazzle.asklepios.repository.ClaimItemRepository;
 import com.dazzle.asklepios.repository.ClaimRequestRepository;
 import com.dazzle.asklepios.repository.ClaimTrackingSpecification;
@@ -19,10 +24,14 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BinaryOperator;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -32,6 +41,8 @@ public class ClaimTrackingService {
 
     private final ClaimRequestRepository claimRequestRepository;
     private final ClaimItemRepository claimItemRepository;
+    private final ZatcaSubmissionRepository zatcaSubmissionRepository;
+    private final ClaimAccountPermission claimAccountPermission;
     private final ObjectMapper objectMapper;
 
     public Page<ClaimTrackingResponse> findAll(Pageable pageable) {
@@ -41,7 +52,34 @@ public class ClaimTrackingService {
     public Page<ClaimTrackingResponse> findAll(ClaimTrackingCriteria criteria, Pageable pageable) {
         Page<ClaimRequest> claims = claimRequestRepository.findAll(ClaimTrackingSpecification.of(criteria), pageable);
         Map<Long, List<ClaimItem>> itemsByClaim = itemsByClaim(claims.getContent());
-        return claims.map(claim -> toResponse(claim, itemsByClaim.getOrDefault(claim.getId(), List.of())));
+        Map<Long, ZatcaSubmissionStatus> zatcaStatusByClaim = zatcaStatusByClaim(claims.getContent());
+        boolean userCanSettle = claimAccountPermission.currentUserCanSettle();
+        return claims.map(claim -> toResponse(
+                claim,
+                itemsByClaim.getOrDefault(claim.getId(), List.of()),
+                zatcaStatusByClaim.get(claim.getId()),
+                userCanSettle
+        ));
+    }
+
+    /** The status of the latest ZATCA submission of each settled claim of a page, in one query. */
+    private Map<Long, ZatcaSubmissionStatus> zatcaStatusByClaim(List<ClaimRequest> claims) {
+        List<Long> settledIds = claims.stream()
+                .filter(claim -> claim.getSettledAt() != null)
+                .map(ClaimRequest::getId)
+                .toList();
+        if (settledIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, ZatcaSubmission> latestByClaim = zatcaSubmissionRepository.findByClaimRequestIdIn(settledIds)
+                .stream()
+                .collect(Collectors.toMap(
+                        ZatcaSubmission::getClaimRequestId,
+                        Function.identity(),
+                        BinaryOperator.maxBy(Comparator.comparing(ZatcaSubmission::getId))
+                ));
+        return latestByClaim.values().stream()
+                .collect(Collectors.toMap(ZatcaSubmission::getClaimRequestId, ZatcaSubmission::getStatus));
     }
 
     /**
@@ -86,22 +124,40 @@ public class ClaimTrackingService {
     }
 
     private ClaimTrackingResponse toResponse(ClaimRequest e) {
-        return toResponse(e, claimItemRepository.findByClaimRequestIdOrderBySequenceAsc(e.getId()));
+        ZatcaSubmissionStatus zatcaStatus = e.getSettledAt() == null
+                ? null
+                : zatcaSubmissionRepository.findFirstByClaimRequestIdOrderByIdDesc(e.getId())
+                        .map(ZatcaSubmission::getStatus)
+                        .orElse(null);
+        return toResponse(
+                e,
+                claimItemRepository.findByClaimRequestIdOrderBySequenceAsc(e.getId()),
+                zatcaStatus,
+                claimAccountPermission.currentUserCanSettle()
+        );
     }
 
-    private ClaimTrackingResponse toResponse(ClaimRequest e, List<ClaimItem> items) {
+    private ClaimTrackingResponse toResponse(
+            ClaimRequest e,
+            List<ClaimItem> items,
+            ZatcaSubmissionStatus zatcaStatus,
+            boolean userCanSettle
+    ) {
         List<ClaimTrackingItemResponse> itemResponses = items.stream()
                 .map(this::toItemResponse)
                 .toList();
 
-        boolean canResubmit = e.getStatus() == ClaimStatus.FAILED
+        boolean canResubmit = e.getSettledAt() == null
+                && (e.getStatus() == ClaimStatus.FAILED
                 || e.getStatus() == ClaimStatus.DRAFT
-                || e.getStatus() == ClaimStatus.REJECTED;
+                || e.getStatus() == ClaimStatus.REJECTED);
 
         boolean canRefreshUpload = e.getUploadId() != null
                 && (e.getStatus() == ClaimStatus.SUBMITTED
                 || e.getStatus() == ClaimStatus.ACCEPTED
                 || e.getStatus() == ClaimStatus.REJECTED);
+
+        ClaimAccountStatus accountStatus = ClaimAccountSettlementRules.accountStatus(e, zatcaStatus);
 
         return new ClaimTrackingResponse(
                 e.getId(),
@@ -132,10 +188,33 @@ public class ClaimTrackingService {
                 e.getLastModifiedBy(),
                 canResubmit,
                 canRefreshUpload,
+                ClaimSubmissionService.canReturnForResubmit(e),
+                accountStatus,
+                accountStatus == null ? null : accountStatus.label(),
+                accountStatus != null,
+                e.getSettledAt() != null,
+                userCanSettle && ClaimAccountSettlementRules.canSendToZatca(accountStatus),
+                e.getSettledAt(),
+                e.getSettledBy(),
+                e.getSettledPatientDebt(),
+                hospitalWriteOff(e, items),
+                zatcaStatus,
                 itemResponses,
                 readValidationErrors(e.getValidationErrorsJson()),
                 resolveStatusDescription(e)
         );
+    }
+
+    /** The unapproved amounts the hospital chose to carry when the claim account was settled. */
+    private BigDecimal hospitalWriteOff(ClaimRequest claim, List<ClaimItem> items) {
+        if (claim.getSettledAt() == null) {
+            return null;
+        }
+        return items.stream()
+                .filter(item -> item.getShortfallResponsibility() == ClaimShortfallResponsibility.HOSPITAL)
+                .map(ClaimItem::getShortfallAmount)
+                .filter(Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private List<ClaimValidationError> readValidationErrors(String validationErrorsJson) {

@@ -5,7 +5,7 @@ import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStat
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimSubType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 
-import java.time.Instant;
+import java.time.LocalDate;
 
 /**
  * Claims registry search. {@code submittedTo} is exclusive.
@@ -22,8 +22,8 @@ public record ClaimTrackingCriteria(
         String patientId,
         String encounterNumber,
         String medicalRecordNumber,
-        Instant submittedFrom,
-        Instant submittedTo,
+        LocalDate encounterDateFrom,
+        LocalDate encounterDateTo,
         Long payorId,
         String payerNphiesId,
         WaseelClaimStatus waseelStatus,

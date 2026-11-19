@@ -329,38 +329,6 @@ public class WaseelClaimService {
         }
     }
 
-    public String searchClaimByProvClaimNo(String provClaimNo) {
-        String token = tokenService.getToken();
-
-        String url = UriComponentsBuilder
-                .fromHttpUrl(properties.baseUrl()
-                        + "/nphies-rest-external/providers/"
-                        + properties.providerId()
-                        + "/external/claim")
-                .queryParam("provClaimNo", provClaimNo)
-                .toUriString();
-
-        HttpEntity<Void> entity = new HttpEntity<>(buildHeaders(token));
-
-        try {
-            log.info("========== WASEEL CLAIM SEARCH ==========");
-            log.info("URL: {}", url);
-            log.info("=========================================");
-
-            ResponseEntity<String> response = restTemplate.exchange(
-                    url,
-                    HttpMethod.GET,
-                    entity,
-                    String.class
-            );
-            return response.getBody();
-
-        } catch (HttpStatusCodeException ex) {
-            logWaseelError("CLAIM_SEARCH", ex, null);
-            throw ex;
-        }
-    }
-
     /**
      * Waseel answers a claim search without matches with a plain text message instead of JSON.
      */

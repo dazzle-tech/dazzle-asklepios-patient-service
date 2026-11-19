@@ -13,7 +13,7 @@ import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.jpa.domain.Specification;
 
-import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -47,7 +47,7 @@ public final class ClaimTrackingSpecification {
         specification = andIdEquals(specification, "patientId", criteria.patientId());
         specification = andEncounterNumberContains(specification, criteria.encounterNumber());
         specification = andMedicalRecordNumberContains(specification, criteria.medicalRecordNumber());
-        specification = andSubmittedBetween(specification, criteria.submittedFrom(), criteria.submittedTo());
+        specification = andEncounterDateBetween(specification, criteria.encounterDateFrom(), criteria.encounterDateTo());
         specification = andPayor(specification, criteria.payorId(), criteria.payerNphiesId());
         if (criteria.waseelStatus() != null) {
             specification = specification.and((root, query, cb) ->
@@ -169,20 +169,31 @@ public final class ClaimTrackingSpecification {
         });
     }
 
-    private static Specification<ClaimRequest> andSubmittedBetween(
+    /**
+     * Claims whose encounter date falls in the range, both ends included. The encounter date is the claim
+     * date sent to Waseel, so the registry and Waseel's claim search cover the same claims.
+     */
+    private static Specification<ClaimRequest> andEncounterDateBetween(
             Specification<ClaimRequest> specification,
-            Instant from,
-            Instant to
+            LocalDate from,
+            LocalDate to
     ) {
-        Specification<ClaimRequest> result = specification;
-        if (from != null) {
-            result = result.and((root, query, cb) ->
-                    cb.greaterThanOrEqualTo(root.get("submittedAt"), from));
+        if (from == null && to == null) {
+            return specification;
         }
-        if (to != null) {
-            result = result.and((root, query, cb) -> cb.lessThan(root.get("submittedAt"), to));
-        }
-        return result;
+        return specification.and((root, query, cb) -> {
+            Subquery<Long> encounterIds = query.subquery(Long.class);
+            Root<PatientEncounter> encounter = encounterIds.from(PatientEncounter.class);
+            List<Predicate> range = new ArrayList<>();
+            if (from != null) {
+                range.add(cb.greaterThanOrEqualTo(encounter.get("encounterDate"), from));
+            }
+            if (to != null) {
+                range.add(cb.lessThanOrEqualTo(encounter.get("encounterDate"), to));
+            }
+            encounterIds.select(encounter.get("id")).where(range.toArray(Predicate[]::new));
+            return root.get("encounterId").in(encounterIds);
+        });
     }
 
     private static Specification<ClaimRequest> andContains(

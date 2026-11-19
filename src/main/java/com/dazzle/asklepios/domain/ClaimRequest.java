@@ -121,4 +121,22 @@ public class ClaimRequest extends AbstractAuditingEntity<Long> implements Serial
      */
     @Column(name = "settlement_no", length = 50)
     private String settlementNo;
+
+    /**
+     * When the account was settled after the payer decision: the approved amount was taken off
+     * the insurance balance and any unapproved part moved to the patient as debt.
+     */
+    @Column(name = "settled_at")
+    private Instant settledAt;
+
+    @Column(name = "settled_by", length = 50)
+    private String settledBy;
+
+    /** Unapproved part of the visit insurance balance that moved to the patient when the account was settled. */
+    @Column(name = "settled_patient_debt", precision = 19, scale = 2)
+    private BigDecimal settledPatientDebt;
+
+    /** The logged Waseel response whose decision the settlement was based on. */
+    @Column(name = "settlement_response_log_id")
+    private Long settlementResponseLogId;
 }

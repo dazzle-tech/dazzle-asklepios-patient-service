@@ -1,9 +1,11 @@
 package com.dazzle.asklepios.integration.waseel.dto.claim;
 
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimAccountStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimSubType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
+import com.dazzle.asklepios.integration.zatca.domain.enumeration.ZatcaSubmissionStatus;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -38,6 +40,20 @@ public record ClaimTrackingResponse(
         String lastModifiedBy,
         boolean canResubmit,
         boolean canRefreshUpload,
+        boolean canReturnForResubmit,
+        /** Null while the payer has not decided the claim. */
+        ClaimAccountStatus accountStatus,
+        String accountStatusLabel,
+        /** The settlement popup opens for claims that need settlement or are settled. */
+        boolean canOpenSettlement,
+        boolean canViewZatcaInvoice,
+        /** Settled, not held by ZATCA, and the current user may settle claim accounts. */
+        boolean canSendToZatca,
+        Instant settledAt,
+        String settledBy,
+        BigDecimal settledPatientDebt,
+        BigDecimal settledHospitalWriteOff,
+        ZatcaSubmissionStatus zatcaStatus,
         List<ClaimTrackingItemResponse> items,
         List<ClaimValidationError> validationErrors,
         String statusDescription
