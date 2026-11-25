@@ -1,57 +1,70 @@
 package com.dazzle.asklepios.integration.zatca.service;
 
+import com.dazzle.asklepios.client.setup.TaxClient;
+import com.dazzle.asklepios.client.setup.dto.TaxDTO;
 import com.dazzle.asklepios.domain.ClaimItem;
 import com.dazzle.asklepios.domain.ClaimRequest;
 import com.dazzle.asklepios.domain.FinancialDocument;
-import com.dazzle.asklepios.domain.PatientEncounter;
-import com.dazzle.asklepios.domain.PatientInsurance;
+import com.dazzle.asklepios.domain.FinancialDocumentItem;
+import com.dazzle.asklepios.domain.enumeration.billing.BillingPricingSnapshotStatus;
+import com.dazzle.asklepios.integration.waseel.service.ClaimItemVat;
 import com.dazzle.asklepios.integration.zatca.config.ZatcaProperties;
+import com.dazzle.asklepios.integration.zatca.domain.enumeration.ZatcaVatCategory;
+import com.dazzle.asklepios.integration.zatca.dto.ZatcaInvoiceLineTax;
 import com.dazzle.asklepios.integration.zatca.dto.ZatcaInvoiceRequest;
+import com.dazzle.asklepios.repository.BillingPricingSnapshotRepository;
 import com.dazzle.asklepios.repository.ClaimItemRepository;
+import com.dazzle.asklepios.repository.FinancialDocumentItemRepository;
 import com.dazzle.asklepios.repository.FinancialDocumentRepository;
-import com.dazzle.asklepios.repository.PatientEncounterRepository;
-import com.dazzle.asklepios.repository.PatientInsuranceRepository;
+import com.dazzle.asklepios.service.InsurancePayerCompanyService;
+import com.dazzle.asklepios.service.dto.InsurancePayerCompanyResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Builds the tax invoice of a settled claim for ZATCA. The invoice is issued to the insurance company and
- * carries what the payer approved, item by item (benefit and its VAT from the Waseel decision), dated on
- * the settlement. Rejected items and unapproved amounts are not invoiced: they were settled to the
- * patient or written off.
+ * carries what the payer approved, item by item: the benefit from the Waseel decision and VAT at the claim
+ * invoice line's own rate ({@link ClaimItemVat}), so zero-rated care stays zero-rated whatever tax the payer
+ * computed. Dated on the settlement. Rejected items and unapproved amounts are not invoiced: they were settled
+ * to the patient or written off.
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class ZatcaClaimInvoiceBuilder {
 
     private static final int MONEY_SCALE = 2;
-    private static final String VAT_CATEGORY = "S";
-    private static final String ZERO_RATE_CATEGORY = "Z";
+    /** EAPI buyer identification code for a commercial registration number. */
+    private static final String COMMERCIAL_REGISTRATION = "CRN";
 
     private final ZatcaProperties properties;
     private final ClaimItemRepository claimItemRepository;
     private final FinancialDocumentRepository financialDocumentRepository;
-    private final PatientEncounterRepository patientEncounterRepository;
-    private final PatientInsuranceRepository patientInsuranceRepository;
+    private final FinancialDocumentItemRepository financialDocumentItemRepository;
+    private final InsurancePayerCompanyService insurancePayerCompanyService;
+    private final BillingPricingSnapshotRepository billingPricingSnapshotRepository;
+    private final TaxClient taxClient;
 
     /** @param claim a settled claim */
     public ZatcaInvoiceRequest build(ClaimRequest claim) {
         ZatcaProperties.Invoice settings = properties.invoice();
-        List<ZatcaInvoiceRequest.InvoiceLine> lines =
-                claimItemRepository.findByClaimRequestIdOrderBySequenceAsc(claim.getId())
-                        .stream()
-                        .filter(item -> money(item.getApprovedAmount()).signum() > 0)
-                        .map(this::invoiceLine)
-                        .toList();
+        Map<Long, FinancialDocumentItem> invoiceLines = claimInvoiceLines(claim);
+        List<ZatcaInvoiceRequest.InvoiceLine> lines = invoicedItems(claim).stream()
+                .map(item -> invoiceLine(item, invoiceLines.get(item.getFinancialDocumentItemId())))
+                .toList();
 
         BigDecimal taxSum = total(lines, ZatcaInvoiceRequest.InvoiceLine::taxTotal);
-        boolean noVat = lines.stream().allMatch(line -> ZERO_RATE_CATEGORY.equals(line.taxCategory()));
+        boolean noVat = lines.stream().allMatch(line -> line.taxCategory() == ZatcaVatCategory.ZERO_RATED);
 
         return new ZatcaInvoiceRequest(
                 settings.eInvoiceType(),
@@ -73,12 +86,72 @@ public class ZatcaClaimInvoiceBuilder {
         );
     }
 
-    private ZatcaInvoiceRequest.InvoiceLine invoiceLine(ClaimItem item) {
+    /**
+     * The tax setup that priced each invoiced item, in the order of the invoice lines: the tax of the latest
+     * active pricing snapshot of the item's charge line, named from the tax setup.
+     */
+    public List<ZatcaInvoiceLineTax> lineTaxes(ClaimRequest claim) {
+        Map<Long, FinancialDocumentItem> invoiceLines = claimInvoiceLines(claim);
+        List<ClaimItem> items = invoicedItems(claim);
+        List<Long> chargeLineIds = items.stream()
+                .map(item -> invoiceLines.get(item.getFinancialDocumentItemId()))
+                .filter(Objects::nonNull)
+                .map(FinancialDocumentItem::getBillingChargeLineId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<Long, Long> taxIdByChargeLine = new HashMap<>();
+        if (!chargeLineIds.isEmpty()) {
+            billingPricingSnapshotRepository
+                    .findAllByChargeLine_IdInAndStatusOrderByIdDesc(chargeLineIds, BillingPricingSnapshotStatus.ACTIVE)
+                    .forEach(snapshot -> taxIdByChargeLine.putIfAbsent(snapshot.getChargeLine().getId(), snapshot.getTaxId()));
+        }
+        Map<Long, TaxDTO> taxes = new HashMap<>();
+        return items.stream()
+                .map(item -> {
+                    FinancialDocumentItem invoiceLine = invoiceLines.get(item.getFinancialDocumentItemId());
+                    Long taxId = invoiceLine == null ? null : taxIdByChargeLine.get(invoiceLine.getBillingChargeLineId());
+                    TaxDTO tax = taxId == null ? null : taxes.computeIfAbsent(taxId, this::tax);
+                    return new ZatcaInvoiceLineTax(
+                            item.getItemCode(),
+                            taxId,
+                            tax == null ? null : tax.code(),
+                            tax == null ? null : tax.name()
+                    );
+                })
+                .toList();
+    }
+
+    /** The items the invoice carries: those the payer approved an amount for, in claim order. */
+    private List<ClaimItem> invoicedItems(ClaimRequest claim) {
+        return claimItemRepository.findByClaimRequestIdOrderBySequenceAsc(claim.getId())
+                .stream()
+                .filter(item -> money(item.getApprovedAmount()).signum() > 0)
+                .toList();
+    }
+
+    private Map<Long, FinancialDocumentItem> claimInvoiceLines(ClaimRequest claim) {
+        return financialDocumentItemRepository.findByDocument_Id(claim.getFinancialDocumentId())
+                .stream()
+                .collect(Collectors.toMap(FinancialDocumentItem::getId, Function.identity()));
+    }
+
+    /** Null when the tax setup cannot be read, so the invoice preview still opens. */
+    private TaxDTO tax(Long taxId) {
+        try {
+            return taxClient.getTax(taxId);
+        } catch (RuntimeException ex) {
+            log.warn("[ZATCA] Tax setup not read taxId={}", taxId, ex);
+            return null;
+        }
+    }
+
+    private ZatcaInvoiceRequest.InvoiceLine invoiceLine(ClaimItem item, FinancialDocumentItem invoiceLine) {
         BigDecimal lineTotal = money(item.getApprovedAmount());
-        BigDecimal tax = money(item.getApprovedTax());
+        BigDecimal tax = ClaimItemVat.on(lineTotal, invoiceLine);
         BigDecimal quantity = quantity(item, lineTotal);
         return new ZatcaInvoiceRequest.InvoiceLine(
-                tax.signum() > 0 ? VAT_CATEGORY : ZERO_RATE_CATEGORY,
+                tax.signum() > 0 ? ZatcaVatCategory.STANDARD : ZatcaVatCategory.ZERO_RATED,
                 tax,
                 lineTotal,
                 item.getItemDescription(),
@@ -106,21 +179,35 @@ public class ZatcaClaimInvoiceBuilder {
     }
 
     /**
-     * The insurance company the claim was sent to. Its VAT number and national address are not kept in the
-     * payer setup yet, so only the name is filled.
+     * The insurance company the claim was sent to, as the buyer of the tax invoice: its VAT number and head office
+     * address come from its NPHIES payer setup ({@link InsurancePayerCompanyService}). When the setup cannot be
+     * read, the missing VAT number stops the invoice from being sent.
      */
     private ZatcaInvoiceRequest.CustomerInfo customerInfo(ClaimRequest claim) {
-        Long patientInsuranceId = claim.getPatientInsuranceId() != null
-                ? claim.getPatientInsuranceId()
-                : patientEncounterRepository.findById(claim.getEncounterId())
-                        .map(PatientEncounter::getPatientInsuranceId)
-                        .orElse(null);
-        String payerName = patientInsuranceId == null
-                ? null
-                : patientInsuranceRepository.findById(patientInsuranceId)
-                        .map(PatientInsurance::getPayerName)
-                        .orElse(null);
-        return new ZatcaInvoiceRequest.CustomerInfo(payerName, null, null);
+        InsurancePayerCompanyResponse company = insurancePayerCompanyService
+                .forPatientInsurance(claim.getPatientInsuranceId(), claim.getEncounterId())
+                .orElse(null);
+        if (company == null) {
+            return new ZatcaInvoiceRequest.CustomerInfo(null, null, null);
+        }
+        boolean hasVatNumber = company.vatNumber() != null;
+        return new ZatcaInvoiceRequest.CustomerInfo(
+                company.name(),
+                company.vatNumber(),
+                new ZatcaInvoiceRequest.AddressExtension(
+                        null,
+                        company.headOfficeAddress(),
+                        null,
+                        company.postalCode(),
+                        company.cityName(),
+                        null,
+                        null,
+                        !hasVatNumber && company.commercialRegistrationNo() != null
+                                ? new ZatcaInvoiceRequest.CustomerIdentification(
+                                        COMMERCIAL_REGISTRATION, company.commercialRegistrationNo())
+                                : null
+                )
+        );
     }
 
     private static BigDecimal total(

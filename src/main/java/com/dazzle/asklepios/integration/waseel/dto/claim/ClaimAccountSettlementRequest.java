@@ -4,8 +4,9 @@ import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimShortfallR
 
 import java.util.List;
 
-/** Who carries the shortfall of each claim item the payer did not fully approve. */
-public record ClaimAccountSettlementRequest(List<ShortfallChoice> choices) {
+/** The claim items to settle now, each with who carries the part the payer did not approve. */
+public record ClaimAccountSettlementRequest(List<ItemSettlement> items) {
 
-    public record ShortfallChoice(Long claimItemId, ClaimShortfallResponsibility responsibility) {}
+    /** @param responsibility required when the payer did not approve the whole item */
+    public record ItemSettlement(Long claimItemId, ClaimShortfallResponsibility responsibility) {}
 }

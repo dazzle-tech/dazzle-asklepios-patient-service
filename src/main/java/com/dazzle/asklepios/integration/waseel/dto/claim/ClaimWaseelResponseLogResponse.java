@@ -11,6 +11,7 @@ public record ClaimWaseelResponseLogResponse(
         Long id,
         ClaimWaseelResponseSource source,
         WaseelClaimStatus waseelStatus,
+        String waseelStatusLabel,
         ClaimStatus claimStatus,
         BigDecimal approvedAmount,
         String responseJson,

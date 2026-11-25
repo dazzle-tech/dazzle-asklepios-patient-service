@@ -5,6 +5,7 @@ import com.dazzle.asklepios.domain.ClaimRequest;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimAccountStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimShortfallResponsibility;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStatus;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingCriteria;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingItemResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingResponse;
@@ -12,6 +13,7 @@ import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimValidationError;
 import com.dazzle.asklepios.integration.zatca.domain.ZatcaSubmission;
 import com.dazzle.asklepios.integration.zatca.domain.enumeration.ZatcaSubmissionStatus;
 import com.dazzle.asklepios.integration.zatca.repository.ZatcaSubmissionRepository;
+import com.dazzle.asklepios.integration.zatca.service.ZatcaFacilityLicense;
 import com.dazzle.asklepios.repository.ClaimItemRepository;
 import com.dazzle.asklepios.repository.ClaimRequestRepository;
 import com.dazzle.asklepios.repository.ClaimTrackingSpecification;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -43,6 +46,7 @@ public class ClaimTrackingService {
     private final ClaimItemRepository claimItemRepository;
     private final ZatcaSubmissionRepository zatcaSubmissionRepository;
     private final ClaimAccountPermission claimAccountPermission;
+    private final ZatcaFacilityLicense zatcaFacilityLicense;
     private final ObjectMapper objectMapper;
 
     public Page<ClaimTrackingResponse> findAll(Pageable pageable) {
@@ -53,11 +57,13 @@ public class ClaimTrackingService {
         Page<ClaimRequest> claims = claimRequestRepository.findAll(ClaimTrackingSpecification.of(criteria), pageable);
         Map<Long, List<ClaimItem>> itemsByClaim = itemsByClaim(claims.getContent());
         Map<Long, ZatcaSubmissionStatus> zatcaStatusByClaim = zatcaStatusByClaim(claims.getContent());
+        Set<Long> zatcaLicensedClaims = zatcaFacilityLicense.licensedClaimIds(claims.getContent());
         boolean userCanSettle = claimAccountPermission.currentUserCanSettle();
         return claims.map(claim -> toResponse(
                 claim,
                 itemsByClaim.getOrDefault(claim.getId(), List.of()),
                 zatcaStatusByClaim.get(claim.getId()),
+                zatcaLicensedClaims.contains(claim.getId()),
                 userCanSettle
         ));
     }
@@ -133,6 +139,7 @@ public class ClaimTrackingService {
                 e,
                 claimItemRepository.findByClaimRequestIdOrderBySequenceAsc(e.getId()),
                 zatcaStatus,
+                zatcaFacilityLicense.isLicensed(e),
                 claimAccountPermission.currentUserCanSettle()
         );
     }
@@ -141,6 +148,7 @@ public class ClaimTrackingService {
             ClaimRequest e,
             List<ClaimItem> items,
             ZatcaSubmissionStatus zatcaStatus,
+            boolean zatcaLicensed,
             boolean userCanSettle
     ) {
         List<ClaimTrackingItemResponse> itemResponses = items.stream()
@@ -157,7 +165,11 @@ public class ClaimTrackingService {
                 || e.getStatus() == ClaimStatus.ACCEPTED
                 || e.getStatus() == ClaimStatus.REJECTED);
 
-        ClaimAccountStatus accountStatus = ClaimAccountSettlementRules.accountStatus(e, zatcaStatus);
+        ClaimAccountStatus accountStatus = ClaimAccountSettlementRules.accountStatus(
+                e,
+                zatcaStatus,
+                items.stream().anyMatch(item -> item.getSettledAt() != null)
+        );
 
         return new ClaimTrackingResponse(
                 e.getId(),
@@ -178,6 +190,7 @@ public class ClaimTrackingService {
                 e.getTotalNet(),
                 e.getApprovedAmount(),
                 e.getWaseelStatus(),
+                WaseelClaimStatus.labelOf(e.getWaseelStatus()),
                 e.getStatus(),
                 e.getOutcome(),
                 e.getMessage(),
@@ -192,8 +205,9 @@ public class ClaimTrackingService {
                 accountStatus,
                 accountStatus == null ? null : accountStatus.label(),
                 accountStatus != null,
-                e.getSettledAt() != null,
-                userCanSettle && ClaimAccountSettlementRules.canSendToZatca(accountStatus),
+                zatcaLicensed,
+                zatcaLicensed && e.getSettledAt() != null,
+                zatcaLicensed && userCanSettle && ClaimAccountSettlementRules.canSendToZatca(accountStatus),
                 e.getSettledAt(),
                 e.getSettledBy(),
                 e.getSettledPatientDebt(),

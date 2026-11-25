@@ -39,7 +39,7 @@ class PayorHelperTest {
 
         when(payorClient.existsPayor(1018L)).thenThrow(notFound());
         when(nphiesPayerClient.getNphiesPayerById(1018L))
-                .thenReturn(new NphiesPayerDTO(1018L, "INS-BUPA", "Bupa Arabia", null, true));
+                .thenReturn(new NphiesPayerDTO(1018L, "INS-BUPA", "Bupa Arabia", null, true, null, null, null, null, null, null, null, null));
         when(payorClient.getPayorByNphiesId("INS-BUPA")).thenThrow(notFound());
         when(payorClient.ensurePayorFromNphiesId("INS-BUPA")).thenReturn(created);
 

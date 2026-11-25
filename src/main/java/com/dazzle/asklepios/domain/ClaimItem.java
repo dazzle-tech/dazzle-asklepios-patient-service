@@ -18,6 +18,7 @@ import lombok.Setter;
 
 import java.io.Serializable;
 import java.math.BigDecimal;
+import java.time.Instant;
 
 @Entity
 @Table(name = "claim_item")
@@ -95,8 +96,15 @@ public class ClaimItem extends AbstractAuditingEntity<Long> implements Serializa
     @Column(name = "shortfall_amount", precision = 19, scale = 2)
     private BigDecimal shortfallAmount;
 
-    /** Who carries the shortfall, chosen when the claim account is settled. */
+    /** Who carries the shortfall, chosen when the item is settled. */
     @Enumerated(EnumType.STRING)
     @Column(name = "shortfall_responsibility", length = 20)
     private ClaimShortfallResponsibility shortfallResponsibility;
+
+    /** When the item was settled; a settled item is final. */
+    @Column(name = "settled_at")
+    private Instant settledAt;
+
+    @Column(name = "settled_by", length = 50)
+    private String settledBy;
 }

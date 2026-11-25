@@ -8,6 +8,8 @@ import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimAccountSettlementRequest;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimAccountSettlementResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimBatchSubmitRequest;
+import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimEncounterCareResponse;
+import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimItemDecisionDetailResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingCriteria;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimBatchSubmitResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimReturnForResubmitRequest;
@@ -17,8 +19,10 @@ import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingSyncResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimWaseelResponseLogResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.PendingClaimInvoiceResponse;
+import com.dazzle.asklepios.integration.waseel.dto.claim.WaseelClaimStatusOption;
 import com.dazzle.asklepios.integration.waseel.dto.claim.WaseelClaimUploadResponse;
 import com.dazzle.asklepios.integration.waseel.service.ClaimAccountSettlementService;
+import com.dazzle.asklepios.integration.waseel.service.ClaimEncounterCareService;
 import com.dazzle.asklepios.integration.waseel.service.ClaimStatusRefreshService;
 import com.dazzle.asklepios.integration.waseel.service.ClaimSubmissionService;
 import com.dazzle.asklepios.integration.waseel.service.ClaimTrackingService;
@@ -47,6 +51,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 
 @RestController
@@ -61,6 +66,7 @@ public class WaseelClaimController {
     private final WaseelClaimService waseelClaimService;
     private final ClaimAccountSettlementService claimAccountSettlementService;
     private final ClaimWaseelResponseLogService claimWaseelResponseLogService;
+    private final ClaimEncounterCareService claimEncounterCareService;
 
     @GetMapping("/internal/waseel/claims/tracking")
     public ResponseEntity<Page<ClaimTrackingResponse>> getAll(
@@ -158,6 +164,12 @@ public class WaseelClaimController {
         ));
     }
 
+    /** Waseel statuses for the registry filter, as Waseel writes them. */
+    @GetMapping("/internal/waseel/claims/waseel-statuses")
+    public List<WaseelClaimStatusOption> waseelStatuses() {
+        return Arrays.stream(WaseelClaimStatus.values()).map(WaseelClaimStatusOption::of).toList();
+    }
+
     @GetMapping("/internal/waseel/claims/tracking/{id}")
     public ClaimTrackingResponse getOne(@PathVariable Long id) {
         return claimTrackingService.findById(id);
@@ -205,7 +217,7 @@ public class WaseelClaimController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateTo,
             @RequestParam WaseelClaimType claimType,
-            @RequestParam WaseelClaimSubType claimSubType,
+            @RequestParam(required = false) WaseelClaimSubType claimSubType,
             @RequestParam(required = false) String medicalRecordNumber,
             @RequestParam(required = false) String encounterNumber,
             @ParameterObject @PageableDefault(size = 20) Pageable pageable
@@ -252,6 +264,12 @@ public class WaseelClaimController {
         return claimTrackingService.findById(id);
     }
 
+    /** The clinic and doctor of the claimed visit, for the claim preview. */
+    @GetMapping("/internal/waseel/claims/tracking/{id}/encounter-care")
+    public ClaimEncounterCareResponse getEncounterCare(@PathVariable Long id) {
+        return claimEncounterCareService.find(id);
+    }
+
     @GetMapping("/internal/waseel/claims/tracking/{id}/waseel-responses")
     public List<ClaimWaseelResponseLogResponse> getWaseelResponses(@PathVariable Long id) {
         return claimWaseelResponseLogService.findByClaim(id);
@@ -260,6 +278,14 @@ public class WaseelClaimController {
     @GetMapping("/internal/waseel/claims/tracking/{id}/account-settlement")
     public ClaimAccountSettlementResponse getAccountSettlement(@PathVariable Long id) {
         return claimAccountSettlementService.preview(id);
+    }
+
+    @GetMapping("/internal/waseel/claims/tracking/{id}/account-settlement/items/{claimItemId}")
+    public ClaimItemDecisionDetailResponse getAccountSettlementItem(
+            @PathVariable Long id,
+            @PathVariable Long claimItemId
+    ) {
+        return claimAccountSettlementService.itemDetail(id, claimItemId);
     }
 
     @PostMapping("/internal/waseel/claims/tracking/{id}/account-settlement")

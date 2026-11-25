@@ -11,7 +11,8 @@ public record FacilityDTO(
         Long defaultRadDepartmentId,
         String defaultRadDepartmentName,
         String timeZone,
-        Boolean approvingDiagnosticTestSettlePayment
+        Boolean approvingDiagnosticTestSettlePayment,
+        Boolean zatcaLicensed
 ) {
 
 }

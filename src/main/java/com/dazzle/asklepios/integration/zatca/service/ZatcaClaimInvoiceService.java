@@ -24,6 +24,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 
+import java.util.List;
+
 /**
  * Sends the tax invoice of a settled claim to ZATCA through the EAPI. Every attempt is kept in
  * zatca_submission with the invoice sent and the EAPI answer.
@@ -42,6 +44,7 @@ public class ZatcaClaimInvoiceService {
     private final ZatcaSubmissionRepository zatcaSubmissionRepository;
     private final ClaimRequestRepository claimRequestRepository;
     private final ClaimAccountPermission claimAccountPermission;
+    private final ZatcaFacilityLicense zatcaFacilityLicense;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
@@ -58,7 +61,8 @@ public class ZatcaClaimInvoiceService {
                 invoice == null ? null : summary(invoice),
                 toResponse(latest),
                 blockedReason == null,
-                blockedReason
+                blockedReason,
+                invoice == null ? List.of() : invoiceBuilder.lineTaxes(claim)
         );
     }
 
@@ -74,7 +78,12 @@ public class ZatcaClaimInvoiceService {
                 properties.invoice().paymentTerms().label(),
                 invoice.reasonCode() == null
                         ? null
-                        : invoice.reasonCode().taxReasonCode() + " - " + invoice.reasonCode().taxReason()
+                        : invoice.reasonCode().taxReasonCode() + " - " + invoice.reasonCode().taxReason(),
+                invoice.invoiceLine().stream()
+                        .map(ZatcaInvoiceRequest.InvoiceLine::taxCategory)
+                        .distinct()
+                        .map(category -> new ZatcaInvoiceSummary.VatCategory(category.code(), category.label()))
+                        .toList()
         );
     }
 
@@ -114,6 +123,9 @@ public class ZatcaClaimInvoiceService {
     }
 
     private String blockedReason(ClaimRequest claim, ZatcaInvoiceRequest invoice, ZatcaSubmission latest) {
+        if (!zatcaFacilityLicense.isLicensed(claim)) {
+            return "The facility of this visit has no ZATCA license (Facility setup -> Configuration).";
+        }
         if (claim.getSettledAt() == null) {
             return "Settle the claim account first. Only the settled invoice, at the approved prices, goes to ZATCA.";
         }

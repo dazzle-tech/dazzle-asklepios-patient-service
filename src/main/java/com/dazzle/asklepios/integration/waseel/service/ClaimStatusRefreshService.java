@@ -265,12 +265,21 @@ public class ClaimStatusRefreshService {
         return null;
     }
 
-    /** {@code adjudications} stays null until the payer decides the item. */
+    /**
+     * {@code adjudications} stays null until the payer decides the item. The item's own
+     * {@code benefitAmount} / {@code benefitTax} are read when the adjudication does not carry them.
+     */
     private void applyItemDecision(ClaimItem item, JsonNode result) {
         JsonNode adjudications = result.get("adjudications");
         boolean decided = adjudications != null && !adjudications.isNull();
-        BigDecimal approved = decided ? decimal(adjudications.get("benefit")) : null;
-        BigDecimal approvedTax = decided ? decimal(adjudications.get("tax")) : null;
+        BigDecimal approved = firstNonNull(
+                decided ? decimal(adjudications.get("benefit")) : null,
+                decimal(result.get("benefitAmount"))
+        );
+        BigDecimal approvedTax = firstNonNull(
+                decided ? decimal(adjudications.get("tax")) : null,
+                decimal(result.get("benefitTax"))
+        );
 
         item.setWaseelStatus(WaseelClaimStatus.fromWaseel(text(result.get("status"))));
         item.setApprovedAmount(approved == null ? null : approved.setScale(2, RoundingMode.HALF_UP));
@@ -473,6 +482,10 @@ public class ClaimStatusRefreshService {
             claim.setStatus(statusBeforeSummary);
             claim.setOutcome(statusBeforeSummary == ClaimStatus.ACCEPTED ? "ACCEPTED" : "NOT_ACCEPTED");
         }
+    }
+
+    private static BigDecimal firstNonNull(BigDecimal first, BigDecimal second) {
+        return first != null ? first : second;
     }
 
     private BigDecimal decimal(JsonNode node) {

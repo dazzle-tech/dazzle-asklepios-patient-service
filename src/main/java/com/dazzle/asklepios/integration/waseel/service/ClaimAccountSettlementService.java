@@ -14,6 +14,7 @@ import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimShortfallR
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStatus;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimAccountSettlementRequest;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimAccountSettlementResponse;
+import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimItemDecisionDetailResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimShortfallLineResponse;
 import com.dazzle.asklepios.repository.ClaimItemRepository;
 import com.dazzle.asklepios.repository.ClaimRequestRepository;
@@ -55,7 +56,6 @@ public class ClaimAccountSettlementService {
     private static final String ENTITY_NAME = "claimAccountSettlement";
     private static final int MONEY_SCALE = 2;
     private static final String SETTLEMENT_REASON = "Claim account settlement";
-    private static final String PRICE_ADJUSTED_REASON = "Price adjusted by the payer";
 
     private final ClaimRequestRepository claimRequestRepository;
     private final ClaimItemRepository claimItemRepository;
@@ -66,6 +66,7 @@ public class ClaimAccountSettlementService {
     private final FinancialDocumentNumberAssignmentService documentNumberAssignmentService;
     private final FinancialDocumentStatusService financialDocumentStatusService;
     private final ClaimWaseelResponseLogService claimWaseelResponseLogService;
+    private final ClaimItemDecisionDetailBuilder claimItemDecisionDetailBuilder;
 
     @Transactional(readOnly = true)
     public ClaimAccountSettlementResponse preview(Long claimId) {
@@ -79,47 +80,153 @@ public class ClaimAccountSettlementService {
         return toResponse(claim, lines, blockedReason);
     }
 
+    /** How one item of the claim settles, with the Waseel response its decision came from. */
+    @Transactional(readOnly = true)
+    public ClaimItemDecisionDetailResponse itemDetail(Long claimId, Long claimItemId) {
+        ClaimRequest claim = claimRequestRepository.findById(claimId)
+                .orElseThrow(() -> claimNotFound(claimId));
+        SettlementLine line = settlementLines(claim).stream()
+                .filter(candidate -> claimItemId.equals(candidate.claimItem().getId()))
+                .findFirst()
+                .orElseThrow(() -> new NotFoundAlertException(
+                        "Claim item not found with id " + claimItemId,
+                        ENTITY_NAME,
+                        "claimItem.notfound"
+                ));
+        return claimItemDecisionDetailBuilder.build(
+                line.claimItem(),
+                line.invoiceItem(),
+                line.claimed(),
+                line.approved(),
+                line.shortfall(),
+                claimWaseelResponseLogService.decisionResponse(claim).orElse(null)
+        );
+    }
+
+    /**
+     * Settles the chosen items of the claim; the others stay open for a later settlement. The approved amount of
+     * every chosen item is recorded as paid by the insurance, and the unapproved part of the chosen items moves in
+     * one credit note off the claim invoice, with one debit note on the patient invoice for the part the patient
+     * carries. A settled item is final. The claim is settled once every item is.
+     */
     @Transactional
     public ClaimAccountSettlementResponse settle(Long claimId, ClaimAccountSettlementRequest request) {
         String login = claimAccountPermission.requireCanSettle();
 
         ClaimRequest claim = claimRequestRepository.findWithLockById(claimId)
                 .orElseThrow(() -> claimNotFound(claimId));
+        String claimBlockedReason = ClaimAccountSettlementRules.blockedReason(claim);
+        if (claimBlockedReason != null) {
+            throw new BadRequestAlertException(claimBlockedReason, ENTITY_NAME, "claim.notSettleable");
+        }
         FinancialDocument claimInvoice = loadClaimInvoice(claim);
         List<SettlementLine> lines = settlementLines(claim);
+        Map<Long, ClaimAccountSettlementRequest.ItemSettlement> requested = requestedItems(request);
+        List<SettlementLine> chosen = chosenLines(lines, requested);
 
-        String blockedReason = blockedReason(claim, lines);
-        if (blockedReason != null) {
-            throw new BadRequestAlertException(blockedReason, ENTITY_NAME, "claim.notSettleable");
-        }
-        assignResponsibilities(lines, request);
-
-        recordInsurancePayment(lines);
-        List<SettlementLine> shortfallLines = lines.stream().filter(SettlementLine::hasShortfall).toList();
+        Instant settledAt = Instant.now();
+        List<SettlementLine> shortfallLines = chosen.stream().filter(SettlementLine::hasShortfall).toList();
+        settleItems(chosen, requested, login, settledAt);
+        recordInsurancePayment(chosen);
         if (!shortfallLines.isEmpty()) {
             moveShortfall(claim, claimInvoice, shortfallLines);
         }
         refreshStatus(claimInvoice);
 
-        BigDecimal patientDebt = shortfallTotal(shortfallLines.stream()
-                .filter(line -> line.claimItem().getShortfallResponsibility() == ClaimShortfallResponsibility.PATIENT)
-                .toList());
-        claim.setSettledAt(Instant.now());
-        claim.setSettledBy(login);
-        claim.setSettledPatientDebt(patientDebt);
-        claim.setSettlementResponseLogId(claimWaseelResponseLogService.latestId(claim.getId()).orElse(null));
-        claimRequestRepository.save(claim);
+        boolean accountSettled = lines.stream().allMatch(SettlementLine::settled);
+        if (accountSettled) {
+            closeAccount(claim, lines, login, settledAt);
+        }
 
         log.info(
-                "[CLAIM_ACCOUNT_SETTLEMENT] claimId={} invoiceId={} waseelStatus={} shortfall={} patientDebt={} by={}",
+                "[CLAIM_ACCOUNT_SETTLEMENT] claimId={} invoiceId={} items={} shortfall={} accountSettled={} by={}",
                 claim.getId(),
                 claimInvoice.getId(),
-                claim.getWaseelStatus(),
+                chosen.stream().map(line -> line.claimItem().getSequence()).toList(),
                 shortfallTotal(shortfallLines),
-                patientDebt,
+                accountSettled,
                 login
         );
-        return toResponse(claim, lines, null);
+        return toResponse(claim, lines, blockedReason(claim, lines));
+    }
+
+    private static Map<Long, ClaimAccountSettlementRequest.ItemSettlement> requestedItems(
+            ClaimAccountSettlementRequest request
+    ) {
+        Map<Long, ClaimAccountSettlementRequest.ItemSettlement> requested = request == null || request.items() == null
+                ? Map.of()
+                : request.items().stream()
+                        .filter(item -> item != null && item.claimItemId() != null)
+                        .collect(Collectors.toMap(
+                                ClaimAccountSettlementRequest.ItemSettlement::claimItemId,
+                                Function.identity(),
+                                (first, second) -> second
+                        ));
+        if (requested.isEmpty()) {
+            throw new BadRequestAlertException("Choose the items to settle.", ENTITY_NAME, "items.required");
+        }
+        return requested;
+    }
+
+    /** The requested lines, each checked: open, decided by the payer, and with a carrier for its difference. */
+    private static List<SettlementLine> chosenLines(
+            List<SettlementLine> lines,
+            Map<Long, ClaimAccountSettlementRequest.ItemSettlement> requested
+    ) {
+        List<SettlementLine> chosen = lines.stream()
+                .filter(line -> requested.containsKey(line.claimItem().getId()))
+                .toList();
+        if (chosen.size() != requested.size()) {
+            throw new BadRequestAlertException("Some chosen items are not on this claim.", ENTITY_NAME, "items.unknown");
+        }
+        for (SettlementLine line : chosen) {
+            Integer sequence = line.claimItem().getSequence();
+            if (line.settled()) {
+                throw new BadRequestAlertException(
+                        "Item " + sequence + " is already settled.", ENTITY_NAME, "item.settled");
+            }
+            String reason = line.blockedReason();
+            if (reason != null) {
+                throw new BadRequestAlertException("Item " + sequence + ": " + reason, ENTITY_NAME, "item.notSettleable");
+            }
+            if (line.hasShortfall() && requested.get(line.claimItem().getId()).responsibility() == null) {
+                throw new BadRequestAlertException(
+                        "Choose who carries the difference of item " + sequence + ".",
+                        ENTITY_NAME,
+                        "responsibility.required"
+                );
+            }
+        }
+        return chosen;
+    }
+
+    /** Records each chosen item's difference, who carries it, and who settled it. */
+    private void settleItems(
+            List<SettlementLine> chosen,
+            Map<Long, ClaimAccountSettlementRequest.ItemSettlement> requested,
+            String login,
+            Instant settledAt
+    ) {
+        for (SettlementLine line : chosen) {
+            ClaimItem item = line.claimItem();
+            boolean hasShortfall = line.hasShortfall();
+            item.setShortfallAmount(line.shortfall());
+            item.setShortfallResponsibility(hasShortfall ? requested.get(item.getId()).responsibility() : null);
+            item.setSettledAt(settledAt);
+            item.setSettledBy(login);
+        }
+        claimItemRepository.saveAll(chosen.stream().map(SettlementLine::claimItem).toList());
+    }
+
+    /** Every item is settled: the claim account is closed and its tax invoice can go to ZATCA. */
+    private void closeAccount(ClaimRequest claim, List<SettlementLine> lines, String login, Instant settledAt) {
+        claim.setSettledAt(settledAt);
+        claim.setSettledBy(login);
+        claim.setSettledPatientDebt(shortfallTotal(lines.stream()
+                .filter(line -> line.claimItem().getShortfallResponsibility() == ClaimShortfallResponsibility.PATIENT)
+                .toList()));
+        claim.setSettlementResponseLogId(claimWaseelResponseLogService.latestId(claim.getId()).orElse(null));
+        claimRequestRepository.save(claim);
     }
 
     /** The claim items with their invoice line and payer decision, in claim order. */
@@ -140,6 +247,7 @@ public class ClaimAccountSettlementService {
                 .toList();
     }
 
+    /** Why nothing can be settled now, or null when at least one open item can. */
     private String blockedReason(ClaimRequest claim, List<SettlementLine> lines) {
         String reason = ClaimAccountSettlementRules.blockedReason(claim);
         if (reason != null) {
@@ -148,52 +256,10 @@ public class ClaimAccountSettlementService {
         if (lines.isEmpty()) {
             return "The claim has no items.";
         }
-        for (SettlementLine line : lines) {
-            Integer sequence = line.claimItem().getSequence();
-            if (line.approved() == null) {
-                return "Waseel has not returned the decision of item " + sequence + " yet. Refresh the claim first.";
-            }
-            if (line.invoiceItem() == null) {
-                return "Item " + sequence + " is not linked to a line of the claim invoice.";
-            }
-            if (line.approved().compareTo(line.claimed()) > 0) {
-                return "The approved amount of item " + sequence + " is higher than its insurance balance.";
-            }
-        }
-        if (claimedTotal(lines).signum() <= 0) {
-            return "Nothing is left on the insurance for this visit.";
+        if (lines.stream().noneMatch(SettlementLine::settleable)) {
+            return "No open item can be settled now. See the reason on each item.";
         }
         return null;
-    }
-
-    private void assignResponsibilities(List<SettlementLine> lines, ClaimAccountSettlementRequest request) {
-        Map<Long, ClaimShortfallResponsibility> choices = request == null || request.choices() == null
-                ? Map.of()
-                : request.choices().stream()
-                        .filter(choice -> choice.claimItemId() != null && choice.responsibility() != null)
-                        .collect(Collectors.toMap(
-                                ClaimAccountSettlementRequest.ShortfallChoice::claimItemId,
-                                ClaimAccountSettlementRequest.ShortfallChoice::responsibility,
-                                (first, second) -> second
-                        ));
-
-        for (SettlementLine line : lines) {
-            BigDecimal shortfall = line.shortfall();
-            line.claimItem().setShortfallAmount(shortfall);
-            if (shortfall.signum() <= 0) {
-                continue;
-            }
-            ClaimShortfallResponsibility responsibility = choices.get(line.claimItem().getId());
-            if (responsibility == null) {
-                throw new BadRequestAlertException(
-                        "Choose who carries the unapproved amount of item " + line.claimItem().getSequence() + ".",
-                        ENTITY_NAME,
-                        "responsibility.required"
-                );
-            }
-            line.claimItem().setShortfallResponsibility(responsibility);
-        }
-        claimItemRepository.saveAll(lines.stream().map(SettlementLine::claimItem).toList());
     }
 
     private void recordInsurancePayment(List<SettlementLine> lines) {
@@ -403,7 +469,7 @@ public class ClaimAccountSettlementService {
                 claim.getWaseelStatus(),
                 money(claim.getTotalNet()),
                 patientInsuranceBalance(claim.getPatientId()),
-                claim.getSettledAt() == null ? claimedTotal(lines) : money(null),
+                claimedTotal(lines.stream().filter(line -> !line.settled()).toList()),
                 total(lineResponses, ClaimShortfallLineResponse::approvedAmount),
                 total(lineResponses, ClaimShortfallLineResponse::shortfallAmount),
                 sumFor(lineResponses, ClaimShortfallResponsibility.PATIENT),
@@ -455,17 +521,47 @@ public class ClaimAccountSettlementService {
      */
     private record SettlementLine(ClaimItem claimItem, FinancialDocumentItem invoiceItem) {
 
-        /** Null while the payer has not decided the item. A rejected item is approved for nothing. */
+        /**
+         * What the payer approved for the item, on the same basis as the invoice line's insurance share it is
+         * compared with and paid against: the benefit plus VAT at the line's own rate ({@link ClaimItemVat}).
+         * Null while the payer has not decided the item. A rejected item is approved for nothing.
+         */
         BigDecimal approved() {
             if (claimItem.getApprovedAmount() != null) {
-                return money(claimItem.getApprovedAmount());
+                BigDecimal benefit = money(claimItem.getApprovedAmount());
+                return benefit.add(ClaimItemVat.on(benefit, invoiceItem));
             }
             return claimItem.getWaseelStatus() == WaseelClaimStatus.REJECTED ? money(null) : null;
         }
 
+        boolean settled() {
+            return claimItem.getSettledAt() != null;
+        }
+
+        /** Why this open item cannot be settled now, or null when it can. Null for a settled item. */
+        String blockedReason() {
+            if (settled()) {
+                return null;
+            }
+            if (approved() == null) {
+                return "The payer has not decided this item yet. Refresh the claim first.";
+            }
+            if (invoiceItem == null) {
+                return "The item is not linked to a line of the claim invoice.";
+            }
+            if (approved().compareTo(claimed()) > 0) {
+                return "The approved amount is higher than the item's insurance balance.";
+            }
+            return null;
+        }
+
+        boolean settleable() {
+            return !settled() && blockedReason() == null;
+        }
+
         BigDecimal claimed() {
-            if (claimItem.getShortfallAmount() != null) {
-                return money(approved()).add(claimItem.getShortfallAmount());
+            if (settled()) {
+                return money(approved()).add(money(claimItem.getShortfallAmount()));
             }
             return invoiceItem == null ? money(claimItem.getPayerShare()) : insuranceRemaining(invoiceItem);
         }
@@ -486,21 +582,18 @@ public class ClaimAccountSettlementService {
                     claimItem.getItemCode(),
                     claimItem.getItemDescription(),
                     claimItem.getWaseelStatus(),
+                    WaseelClaimStatus.labelOf(claimItem.getWaseelStatus()),
                     claimed(),
                     approved(),
                     shortfall(),
-                    reason(),
-                    claimItem.getShortfallAmount() == null && hasShortfall(),
-                    claimItem.getShortfallResponsibility()
+                    claimItem.getDecisionReason(),
+                    settleable() && hasShortfall(),
+                    claimItem.getShortfallResponsibility(),
+                    settleable(),
+                    blockedReason(),
+                    claimItem.getSettledAt(),
+                    claimItem.getSettledBy()
             );
-        }
-
-        /** The payer's reason; an approved item cut without one was repriced by the payer. */
-        String reason() {
-            if (claimItem.getDecisionReason() != null) {
-                return claimItem.getDecisionReason();
-            }
-            return hasShortfall() ? PRICE_ADJUSTED_REASON : null;
         }
     }
 }

@@ -30,6 +30,8 @@ public record ClaimTrackingResponse(
         BigDecimal totalNet,
         BigDecimal approvedAmount,
         WaseelClaimStatus waseelStatus,
+        /** The Waseel status as Waseel writes it. */
+        String waseelStatusLabel,
         ClaimStatus status,
         String outcome,
         String message,
@@ -46,6 +48,8 @@ public record ClaimTrackingResponse(
         String accountStatusLabel,
         /** The settlement popup opens for claims that need settlement or are settled. */
         boolean canOpenSettlement,
+        /** The claim's facility holds a ZATCA license; the ZATCA actions are shown only then. */
+        boolean zatcaLicensed,
         boolean canViewZatcaInvoice,
         /** Settled, not held by ZATCA, and the current user may settle claim accounts. */
         boolean canSendToZatca,

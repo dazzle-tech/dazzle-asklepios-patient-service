@@ -3,6 +3,7 @@ package com.dazzle.asklepios.integration.waseel.service;
 import com.dazzle.asklepios.domain.ClaimRequest;
 import com.dazzle.asklepios.domain.ClaimWaseelResponseLog;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimWaseelResponseSource;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStatus;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimWaseelResponseLogResponse;
 import com.dazzle.asklepios.repository.ClaimWaseelResponseLogRepository;
 import lombok.RequiredArgsConstructor;
@@ -49,6 +50,17 @@ public class ClaimWaseelResponseLogService {
         }
     }
 
+    /**
+     * The Waseel response the claim's decision came from: the one its settlement was based on once settled,
+     * otherwise the latest.
+     */
+    @Transactional(readOnly = true)
+    public Optional<ClaimWaseelResponseLog> decisionResponse(ClaimRequest claim) {
+        return claim.getSettlementResponseLogId() != null
+                ? claimWaseelResponseLogRepository.findById(claim.getSettlementResponseLogId())
+                : claimWaseelResponseLogRepository.findFirstByClaimRequestIdOrderByIdDesc(claim.getId());
+    }
+
     @Transactional(readOnly = true)
     public Optional<Long> latestId(Long claimId) {
         return claimWaseelResponseLogRepository.findFirstByClaimRequestIdOrderByIdDesc(claimId)
@@ -63,6 +75,7 @@ public class ClaimWaseelResponseLogService {
                         entry.getId(),
                         entry.getSource(),
                         entry.getWaseelStatus(),
+                        WaseelClaimStatus.labelOf(entry.getWaseelStatus()),
                         entry.getClaimStatus(),
                         entry.getApprovedAmount(),
                         entry.getResponseJson(),

@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.integration.zatca.dto;
 
+import com.dazzle.asklepios.integration.zatca.domain.enumeration.ZatcaVatCategory;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
@@ -52,12 +53,12 @@ public record ZatcaInvoiceRequest(
     public record CustomerIdentification(String code, String value) {}
 
     /**
-     * @param taxCategory S (VAT), E (exempt), Z (zero rate) or O (out of scope)
+     * @param taxCategory sent as its code: S (standard), Z (zero rated), E (exempt) or O (out of scope)
      * @param lineTotal   after discount and before VAT
      * @param price       unit price before discount and before VAT
      */
     public record InvoiceLine(
-            String taxCategory,
+            ZatcaVatCategory taxCategory,
             BigDecimal taxTotal,
             BigDecimal lineTotal,
             String itemDescription,

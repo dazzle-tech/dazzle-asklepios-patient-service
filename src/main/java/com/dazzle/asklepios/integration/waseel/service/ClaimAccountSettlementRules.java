@@ -19,12 +19,20 @@ public final class ClaimAccountSettlementRules {
     }
 
     /**
-     * @param zatcaStatus status of the claim's latest ZATCA submission, or null when never sent
+     * @param zatcaStatus   status of the claim's latest ZATCA submission, or null when never sent
+     * @param itemsSettled  whether some of the claim's items are settled already
      * @return null while the claim cannot be settled yet (no final payer decision)
      */
-    public static ClaimAccountStatus accountStatus(ClaimRequest claim, ZatcaSubmissionStatus zatcaStatus) {
+    public static ClaimAccountStatus accountStatus(
+            ClaimRequest claim,
+            ZatcaSubmissionStatus zatcaStatus,
+            boolean itemsSettled
+    ) {
         if (claim.getSettledAt() == null) {
-            return canSettle(claim) ? ClaimAccountStatus.NEEDS_SETTLEMENT : null;
+            if (!canSettle(claim)) {
+                return null;
+            }
+            return itemsSettled ? ClaimAccountStatus.PARTIALLY_SETTLED : ClaimAccountStatus.NEEDS_SETTLEMENT;
         }
         if (zatcaStatus == null) {
             return ClaimAccountStatus.READY_FOR_ZATCA;
@@ -51,6 +59,9 @@ public final class ClaimAccountSettlementRules {
             return "Waseel has not returned a payer decision for this claim yet.";
         }
         switch (waseelStatus) {
+            case ACCEPTED -> {
+                return "The payer received this claim but has not adjudicated it yet (no approved amount).";
+            }
             case PENDED, QUEUED -> {
                 return "The payer has not decided this claim yet (" + waseelStatus.name() + ").";
             }
