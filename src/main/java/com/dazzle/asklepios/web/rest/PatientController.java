@@ -500,14 +500,6 @@ public class PatientController {
         List<Patient> patients = patientService.findByIds(ids);
         return ResponseEntity.ok(patients);
     }
-    @PutMapping("/{id}/conditions")
-    public ResponseEntity<Patient> updatePatientConditions(
-            @PathVariable Long id,
-            @RequestBody PatientConditionsDTO dto
-    ) {
-        Patient updatedPatient = patientService.updatePatientConditions(id, dto);
-        return ResponseEntity.ok(updatedPatient);
-    }
 
     @PostMapping(path = "/create-patient-password/finish")
     public ResponseEntity<Void> finishCreatePassword(@RequestBody KeyAndPasswordDTO keyAndPassword) {

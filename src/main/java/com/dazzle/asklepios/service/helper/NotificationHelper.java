@@ -243,13 +243,6 @@ public class NotificationHelper {
                     recipientsByRule.put("NURSE_DEPARTMENT_USERS", nurseDepartmentUsers);
                 }
             }
-
-            List<NotificationResolvedRecipientDTO> nurseDepartmentUsers =
-                    buildNurseDepartmentUserRecipients(departmentId, organizationDefinitionDTO);
-
-            if (!departmentUsers.isEmpty()) {
-                recipientsByRule.put("NURSE_DEPARTMENT_USERS", nurseDepartmentUsers);
-            }
         }
 
         // Current user
