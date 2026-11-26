@@ -14,22 +14,27 @@ management:
   tracing:
     sampling:
       probability: 1.0 # report 100% of traces
+# ai-main runs the DEMO environment: it uses the demo services and connects to NO external system.
+# Keep these values when merging main into ai-main (main's stage settings point at real integrations).
 service:
-  asklepios-setup-service-url: http://asklepios-api-setup-service:8082
-  asklepios-notification-service-url: http://asklepios-notification-service:8080
+  asklepios-setup-service-url: http://asklepiosdemo-api-setup-service:8082
+  asklepios-notification-service-url: http://asklepiosdemo-notification-service:8080
+# Demo: no PACS
 pacs:
-  base-url: https://him.onehealth.com.sa/api/method/casting.casting.dicom_share.get_dicom_studies_by_accession_number
-  token: YmNhYTQ4ZTVjODQ5MWZiOjQ2MzU1ODU5MTM0NDcyMw==
+  base-url: ""
+  token: ""
   expires-in-hours: 48
 
+# Demo: no Waseel (eligibility, pre-authorization, claims). Values are plain (no ${...}) so server
+# environment variables cannot switch it back on.
 waseel:
   api:
-    base-url: ${WASEEL_API_BASE_URL:https://api.eclaims.waseel.com}
-    username: ${WASEEL_USERNAME:oh621.admin}
-    password: ${WASEEL_PASSWORD:Onehealth@2026}
-    provider-id: ${WASEEL_PROVIDER_ID:104834}
-    nphies-id: ${WASEEL_NPHIES_ID:10000300375621}
-    system-type: ${WASEEL_SYSTEM_TYPE:1}
+    base-url: ""
+    username: ""
+    password: ""
+    provider-id: ""
+    nphies-id: ""
+    system-type: 1
     timeout-seconds: 90
 
 # Changing a prescription after it was submitted (add/edit/cancel a medication, resend to the pharmacy),
@@ -38,12 +43,12 @@ prescription:
   edit-after-submit:
     enabled: ${PRESCRIPTION_EDIT_AFTER_SUBMIT_ENABLED:true}
 
-# Nahdi pharmacy integration (prescriptions are sent to Nahdi on submit)
+# Nahdi pharmacy integration (prescriptions are sent to Nahdi on submit). Demo: always off.
 nahdi:
-  enabled: ${NAHDI_ENABLED:false}
-  base-url: ${NAHDI_BASE_URL:https://m2.nahdi.sa/ProvidersIntegration/Home}
-  provider-id: ${NAHDI_PROVIDER_ID:}
-  provider-token: ${NAHDI_PROVIDER_TOKEN:}
+  enabled: false
+  base-url: ""
+  provider-id: ""
+  provider-token: ""
   timeout-seconds: ${NAHDI_TIMEOUT_SECONDS:60}
   send-prescription-endpoint: ${NAHDI_SEND_PRESCRIPTION_ENDPOINT:/SendPrescription_clinics}
   prescription:
@@ -61,11 +66,12 @@ nahdi:
 application:
   asklepios-application-url: http://asklepios.nereuscloud.de//#
 
+  # Demo: no Nami point-of-sale terminals
   pos:
     nami:
-      base-url: ${NAMI_BASE_URL:https://mw-uat.namipay.com.sa}
-      client-id: ${NAMI_CLIENT_ID:alfuttaim}
-      client-secret: ${NAMI_CLIENT_SECRET:pos__123}
+      base-url: ""
+      client-id: ""
+      client-secret: ""
       purchase-endpoint: /api/payments/performTransaction
       refund-endpoint: /api/payments/performTransaction
       reversal-endpoint: /api/payments/performTransaction
@@ -73,7 +79,7 @@ application:
       terminal-by-serial-number-endpoint: ${NAMI_TERMINAL_BY_SERIAL_NUMBER_ENDPOINT:/api/terminals/terminalBySerialNo/{terminalSerialNumber}}
       webhook-generate-url-endpoint: ${NAMI_WEBHOOK_GENERATE_URL_ENDPOINT:/api/webhooks/generate-url}
       webhook-register-endpoint: ${NAMI_WEBHOOK_REGISTER_ENDPOINT:/api/webhooks/register}
-      webhook-base-url: ${NAMI_WEBHOOK_BASE_URL:https://api-tst.onehealth.com.sa}
+      webhook-base-url: ""
       webhook-path: ${NAMI_WEBHOOK_PATH:/api/patient/point-of-sale-transactions/webhook}
       webhook-signature-algorithm: ${NAMI_WEBHOOK_SIGNATURE_ALGORITHM:HMAC_SHA256}
       webhook-token-expiry-hours: ${NAMI_WEBHOOK_TOKEN_EXPIRY_HOURS:24}
