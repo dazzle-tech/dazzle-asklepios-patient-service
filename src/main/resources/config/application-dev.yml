@@ -28,6 +28,12 @@ waseel:
 
 application:
   asklepios-application-url: http://localhost:3100//#
+  integration:
+    apex:
+      enabled: false   # true = send new patients to the Apex simulator in Demo Hub (port 8097)
+      base-url: http://localhost:8097/apex
+      api-key: demo-apex-key
+      facility-name: Local clinics
   pos:
     nami:
       base-url: https://mw-uat.namipay.com.sa

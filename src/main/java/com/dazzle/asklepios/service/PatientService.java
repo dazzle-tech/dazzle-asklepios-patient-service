@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.integration.apex.PatientRegisteredEvent;
 import com.dazzle.asklepios.client.notification.dto.NotificationResolvedRecipientDTO;
 import com.dazzle.asklepios.client.setup.SystemConfigurationClient;
 import com.dazzle.asklepios.client.setup.dto.PayorDTO;
@@ -42,6 +43,7 @@ import org.apache.commons.lang3.RandomStringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -85,6 +87,7 @@ public class PatientService {
     private final CchiPatientLookupService cchiPatientLookupService;
     private final PayorHelper payorHelper;
     private final PatientDocumentService patientDocumentService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public PatientService(
             PatientRepository patientRepository,
@@ -96,7 +99,8 @@ public class PatientService {
             NotificationHelper notificationHelper,
             CchiPatientLookupService cchiPatientLookupService,
             PayorHelper payorHelper,
-            PatientDocumentService patientDocumentService
+            PatientDocumentService patientDocumentService,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.patientRepository = patientRepository;
         this.patientLoginOtpRepository = patientLoginOtpRepository;
@@ -108,6 +112,7 @@ public class PatientService {
         this.cchiPatientLookupService = cchiPatientLookupService;
         this.payorHelper = payorHelper;
         this.patientDocumentService = patientDocumentService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Value("${application.asklepios-application-url}")
@@ -182,6 +187,9 @@ public class PatientService {
             Patient createdPatient = patientRepository.saveAndFlush(entity);
 
             sendPatientWelcomeNotification(createdPatient);
+            // Sent to Apex after the transaction commits (integration.apex.ApexPatientSender).
+            // createExternal (mobile app) calls this method and adds the document in the same transaction.
+            eventPublisher.publishEvent(new PatientRegisteredEvent(createdPatient.getId()));
 
             return createdPatient;
 

@@ -259,3 +259,13 @@ nahdi:
     # Invoice_Type values: a sale dispenses the items, a return takes them back (return value still to confirm with Nahdi)
     sale-invoice-type: ${NAHDI_SALE_INVOICE_TYPE:SALE}
     return-invoice-type: ${NAHDI_RETURN_INVOICE_TYPE:RETURN}
+
+# Sends each newly registered patient to the Apex hospital system (integration.apex.ApexPatientSender).
+# Off by default; set enabled, base-url and api-key per environment.
+application:
+  integration:
+    apex:
+      enabled: false
+      base-url:
+      api-key:
+      facility-name:
