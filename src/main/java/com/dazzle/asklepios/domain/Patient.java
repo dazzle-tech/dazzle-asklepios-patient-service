@@ -1,5 +1,12 @@
 package com.dazzle.asklepios.domain;
 
+import com.dazzle.asklepios.domain.AbstractAuditingEntity;
+import com.dazzle.asklepios.domain.PatientDocument;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.time.Instant;
+
 import com.dazzle.asklepios.domain.enumeration.BloodGroup;
 import com.dazzle.asklepios.domain.enumeration.Gender;
 import com.dazzle.asklepios.domain.enumeration.PatientStatus;
@@ -17,7 +24,6 @@ import jakarta.persistence.Id;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import jakarta.validation.constraints.AssertTrue;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PastOrPresent;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
@@ -116,8 +122,8 @@ public class Patient extends AbstractAuditingEntity<Long> implements Serializabl
     @Column(name = "preferred_way_of_contact", length = 50)
     private PreferredWayOfContact preferredWayOfContact;
 
-    @Column(name = "native_language", length = 100)
-    private String nativeLanguage;
+    @Column(name = "preferred_language", length = 100)
+    private String preferredLanguage;
 
     @Column(name = "emergency_contact_name", length = 150)
     private String emergencyContactName;
@@ -170,6 +176,33 @@ public class Patient extends AbstractAuditingEntity<Long> implements Serializabl
     @Column(name = "is_completed_patient", nullable = false)
     private Boolean isCompletedPatient;
 
+    @Column(name = "is_cchi_patient", nullable = false)
+    @Builder.Default
+    private Boolean isCchiPatient = false;
+
+    @NotNull
+    @Column(name = "is_citizen", nullable = false)
+    @Builder.Default
+    private Boolean isCitizen = false;
+
+    @Column(name = "document_id", unique = true, length = 100)
+    private String documentId;
+
+    @Size(max = 20)
+    @Column(name = "reset_key")
+    @JsonIgnore
+    private String resetKey;
+
+    @Column(name = "reset_date")
+    private Instant resetDate = null;
+
+    @JsonIgnore
+    @Size(min = 60, max = 60)
+    @Column(name = "password_hash")
+    private String password;
+
+    @NotNull
+    private boolean activated = false;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "security_access_level")
@@ -191,21 +224,6 @@ public class Patient extends AbstractAuditingEntity<Long> implements Serializabl
 
     @Column(name = "merge_note", length = 1000)
     private String mergeNote;
-    @Size(max = 20)
-    @Column(name = "reset_key")
-    @JsonIgnore
-    private String resetKey;
-
-    @Column(name = "reset_date")
-    private Instant resetDate = null;
-
-    @JsonIgnore
-    @Size(min = 60, max = 60)
-    @Column(name = "password_hash")
-    private String password;
-
-    @NotNull
-    private boolean activated = false;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "blood_group", length = 20)
@@ -214,7 +232,11 @@ public class Patient extends AbstractAuditingEntity<Long> implements Serializabl
     @Column(name = "patient_conditions", columnDefinition = "text")
     private String patientConditions;
 
-    @AssertTrue(message = "When patient is not unknown, firstName, lastName, sexAtBirth, dateOfBirth, primaryMobileNumber and email are required")
+    @Pattern(regexp = "^\\d{4}$", message = "PIN must be exactly 4 digits")
+    @Column(length = 4)
+    private String pin;
+
+    @AssertTrue(message = "When patient is not unknown, firstName, lastName, sexAtBirth, dateOfBirth and primaryMobileNumber are required")
     public boolean isValidWhenNotUnknown() {
         if (Boolean.TRUE.equals(isUnknown)) {
             return true;
@@ -224,7 +246,6 @@ public class Patient extends AbstractAuditingEntity<Long> implements Serializabl
                 && lastName != null
                 && sexAtBirth != null
                 && dateOfBirth != null
-                && primaryMobileNumber != null
-                && email != null;
+                && primaryMobileNumber != null;
     }
 }

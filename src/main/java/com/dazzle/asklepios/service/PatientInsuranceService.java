@@ -1,5 +1,7 @@
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.client.setup.dto.PayorDTO;
+import com.dazzle.asklepios.client.setup.dto.TpaResolutionDTO;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.repository.PatientInsuranceCoverageRepository;
@@ -7,6 +9,8 @@ import com.dazzle.asklepios.repository.PatientInsuranceRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.service.dto.patientInsurance.PatientInsuranceCreateDTO;
 import com.dazzle.asklepios.service.dto.patientInsurance.PatientInsuranceUpdateDTO;
+import com.dazzle.asklepios.service.helper.InsuranceRegistrationGuard;
+import com.dazzle.asklepios.service.helper.NphiesPayerHelper;
 import com.dazzle.asklepios.service.helper.PayorHelper;
 import com.dazzle.asklepios.service.helper.PayorPlanHelper;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
@@ -33,34 +37,95 @@ public class PatientInsuranceService {
     private final PatientRepository patientRepository;
     private final PayorHelper payorHelper;
     private final PayorPlanHelper payorPlanHelper;
+    private final NphiesPayerHelper nphiesPayerHelper;
+    private final InsuranceRegistrationGuard insuranceRegistrationGuard;
 
     public PatientInsuranceService(
             PatientInsuranceRepository patientInsuranceRepository,
             PatientInsuranceCoverageRepository patientInsuranceCoverageRepository,
-            PatientRepository patientRepository, PayorHelper payorHelper, PayorPlanHelper payorPlanHelper) {
+            PatientRepository patientRepository,
+            PayorHelper payorHelper,
+            PayorPlanHelper payorPlanHelper,
+            NphiesPayerHelper nphiesPayerHelper,
+            InsuranceRegistrationGuard insuranceRegistrationGuard) {
+        this.insuranceRegistrationGuard = insuranceRegistrationGuard;
         this.patientInsuranceRepository = patientInsuranceRepository;
         this.patientInsuranceCoverageRepository = patientInsuranceCoverageRepository;
         this.patientRepository = patientRepository;
         this.payorHelper = payorHelper;
         this.payorPlanHelper = payorPlanHelper;
+        this.nphiesPayerHelper = nphiesPayerHelper;
     }
 
     public PatientInsurance create(PatientInsuranceCreateDTO dto) {
         LOG.info("[CREATE] PatientInsurance payload={}", dto);
 
-        payorHelper.validatePayorExists(dto.payorId());
-        payorPlanHelper.validatePayorPlanExists(dto.planId());
+        Long payorId = payorHelper.resolvePayorId(dto.payorId(), dto.payerNphiesId());
+        if (payorId == null) {
+            throw new BadRequestAlertException(
+                    "Payor could not be resolved from the provided payor or payer NPHIES ID.",
+                    "patientInsurance",
+                    "payor.unresolved"
+            );
+        }
+
+        Long planId = payorPlanHelper.resolvePlanId(
+                payorId,
+                dto.planId(),
+                dto.networkId(),
+                dto.policyClassName(),
+                dto.coverageType()
+        );
+
+        PayorDTO payor = payorHelper.findPayor(payorId, dto.payerNphiesId());
+        String payerNphiesId = firstNonBlank(
+                dto.payerNphiesId(),
+                payor == null ? null : payor.nphiesId(),
+                payor == null ? null : payor.waseelPayerId()
+        );
+        insuranceRegistrationGuard.requireRegistrable(payerNphiesId, dto.policyNumber(), dto.policyClassName());
+        TpaResolutionDTO tpa = payorHelper.resolveTpa(payerNphiesId, dto.policyNumber(), dto.tpaNphiesId());
+        String payerName = nphiesPayerHelper.resolvePayerDisplayName(payerNphiesId, null);
+        if (payerName == null && payor != null) {
+            payerName = payor.name();
+        }
+
+        Patient policyHolder = dto.policyHolderId() == null ? null : refPatient(dto.policyHolderId());
 
         PatientInsurance entity = PatientInsurance.builder()
                 .patient(refPatient(dto.patientId()))
-                .payorId(dto.payorId())
-                .planId(dto.planId())
-                .policyHolderId(dto.policyHolderId() == null ? null : refPatient(dto.policyHolderId()).getId())
+                .payorId(payorId)
+                .planId(planId)
+
+                .policyHolderId(policyHolder == null ? null : policyHolder.getId())
+                .policyHolderName(
+                        policyHolder == null
+                                ? dto.policyHolderName()
+                                : buildFullName(policyHolder)
+                )
+
                 .policyNumber(dto.policyNumber())
                 .groupNumber(dto.groupNumber())
                 .expirationDate(dto.expirationDate())
+
                 .remainingBenefits(dto.remainingBenefits())
                 .remainingDeductibles(dto.remainingDeductibles())
+
+                .memberCardId(dto.memberCardId())
+                .payerNphiesId(payerNphiesId)
+                .tpaNphiesId(tpa.tpaNphiesId())
+                .tpaName(tpa.tpaName())
+                .payerName(payerName)
+                .networkId(dto.networkId())
+                .sponsorNumber(dto.sponsorNumber())
+                .coverageType(dto.coverageType())
+                .relationWithSubscriber(dto.relationWithSubscriber())
+                .policyClassName(dto.policyClassName())
+                .issueDate(dto.issueDate())
+                .patientShare(dto.patientShare())
+                .maxLimit(dto.maxLimit())
+                .waseelNewPlan(dto.waseelNewPlan())
+
                 .isPrimary(Boolean.TRUE.equals(dto.isPrimary()))
                 .build();
 
@@ -88,18 +153,68 @@ public class PatientInsuranceService {
                         "patientInsurance",
                         "notfound"
                 ));
-        payorHelper.validatePayorExists(dto.payorId());
-        payorPlanHelper.validatePayorPlanExists(dto.planId());
+
+        String previousPayerNphiesId = existing.getPayerNphiesId();
 
         existing.setPatient(refPatient(dto.patientId()));
-        existing.setPayorId(dto.payorId());
+        Long payorId = payorHelper.resolvePayorId(dto.payorId(), dto.payerNphiesId());
+        if (payorId == null) {
+            throw new BadRequestAlertException(
+                    "Payor could not be resolved from the provided payor or payer NPHIES ID.",
+                    "patientInsurance",
+                    "payor.unresolved"
+            );
+        }
+        existing.setPayorId(payorId);
         existing.setPlanId(dto.planId());
-        existing.setPolicyHolderId(dto.policyHolderId() == null ? null : refPatient(dto.policyHolderId()).getId());
+//        existing.setPolicyHolderId(dto.policyHolderId() == null ? null : refPatient(dto.policyHolderId()).getId());
+        Patient policyHolder = dto.policyHolderId() == null ? null : refPatient(dto.policyHolderId());
+
+        existing.setPolicyHolderId(policyHolder == null ? null : policyHolder.getId());
+        existing.setPolicyHolderName(
+                policyHolder == null
+                        ? dto.policyHolderName()
+                        : buildFullName(policyHolder)
+        );
         existing.setPolicyNumber(dto.policyNumber());
         existing.setGroupNumber(dto.groupNumber());
         existing.setExpirationDate(dto.expirationDate());
         existing.setRemainingBenefits(dto.remainingBenefits());
         existing.setRemainingDeductibles(dto.remainingDeductibles());
+        existing.setMemberCardId(dto.memberCardId());
+
+        PayorDTO payor = payorHelper.findPayor(payorId, dto.payerNphiesId());
+        existing.setPayerNphiesId(firstNonBlank(
+                dto.payerNphiesId(),
+                payor == null ? null : payor.nphiesId(),
+                payor == null ? null : payor.waseelPayerId()
+        ));
+        insuranceRegistrationGuard.requireRegistrable(
+                existing.getPayerNphiesId(),
+                dto.policyNumber(),
+                dto.policyClassName()
+        );
+        boolean samePayer = existing.getPayerNphiesId() != null
+                && existing.getPayerNphiesId().equalsIgnoreCase(previousPayerNphiesId);
+        TpaResolutionDTO tpa = payorHelper.resolveTpa(
+                existing.getPayerNphiesId(),
+                dto.policyNumber(),
+                firstNonBlank(dto.tpaNphiesId(), samePayer ? existing.getTpaNphiesId() : null)
+        );
+        existing.setTpaNphiesId(tpa.tpaNphiesId());
+        existing.setTpaName(tpa.tpaName());
+        existing.setPayerName(
+                nphiesPayerHelper.resolvePayerDisplayName(existing.getPayerNphiesId(), existing.getPayerName())
+        );
+        existing.setNetworkId(dto.networkId());
+        existing.setSponsorNumber(dto.sponsorNumber());
+        existing.setCoverageType(dto.coverageType());
+        existing.setRelationWithSubscriber(dto.relationWithSubscriber());
+        existing.setPolicyClassName(dto.policyClassName());
+        existing.setIssueDate(dto.issueDate());
+        existing.setPatientShare(dto.patientShare());
+        existing.setMaxLimit(dto.maxLimit());
+        existing.setWaseelNewPlan(dto.waseelNewPlan());
         existing.setIsPrimary(Boolean.TRUE.equals(dto.isPrimary()));
 
         try {
@@ -118,7 +233,14 @@ public class PatientInsuranceService {
     @Transactional(readOnly = true)
     public Page<PatientInsurance> getInsurancesByPatient(Long patientId, Pageable pageable) {
         LOG.debug("[FIND_BY_PATIENT] PatientInsurance patientId={} pageable={}", patientId, pageable);
-        return patientInsuranceRepository.findByPatientId(patientId, pageable);
+        return patientInsuranceRepository.findByPatient_Id(patientId, pageable);
+    }
+
+
+    @Transactional(readOnly = true)
+    public Page<PatientInsurance> findAll(Pageable pageable) {
+        LOG.debug("[FIND_ALL] PatientInsurance pageable={}", pageable);
+        return patientInsuranceRepository.findAll(pageable);
     }
 
 
@@ -192,6 +314,49 @@ public class PatientInsuranceService {
                         "patient",
                         "notfound"
                 ));
+    }
+
+    private String buildFullName(Patient patient) {
+        if (patient == null) {
+            return null;
+        }
+
+        String fullName = String.join(
+                " ",
+                nullToEmpty(patient.getFirstName()),
+                nullToEmpty(patient.getSecondName()),
+                nullToEmpty(patient.getThirdName()),
+                nullToEmpty(patient.getLastName())
+        ).trim();
+
+        return fullName.isEmpty() ? null : fullName;
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private String firstNonBlank(String... values) {
+        if (values == null) {
+            return null;
+        }
+
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty()) {
+                return value.trim();
+            }
+        }
+
+        return null;
+    }
+
+    private String clean(String value) {
+        if (value == null) {
+            return null;
+        }
+
+        String text = value.trim();
+        return text.isEmpty() ? null : text;
     }
 
     private RuntimeException handleConstraintViolation(Exception exception) {

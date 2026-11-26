@@ -12,6 +12,9 @@ public record DiagnosticOrderTestReportResponseVM(
         Long id,
         Long orderTestId,
         String report,
+        String radiologistInformation,
+        String criticalFindings,
+        String radiologistComments,
         Severity severity,
         String approvedBy,
         Instant approvedDate,
@@ -29,7 +32,8 @@ public record DiagnosticOrderTestReportResponseVM(
         Instant lastModifiedDate,
         String lastModifiedBy,
         String accessionNumber,
-        boolean hasNote
+        boolean hasNote,
+        String testName
 ) implements Serializable {
 
     public static DiagnosticOrderTestReportResponseVM ofEntity(DiagnosticOrderTestReport diagnosticOrderTestReport) {
@@ -37,6 +41,9 @@ public record DiagnosticOrderTestReportResponseVM(
                 diagnosticOrderTestReport.getId(),
                 diagnosticOrderTestReport.getOrderTestId(),
                 diagnosticOrderTestReport.getReport(),
+                diagnosticOrderTestReport.getRadiologistInformation(),
+                diagnosticOrderTestReport.getCriticalFindings(),
+                diagnosticOrderTestReport.getRadiologistComments(),
                 diagnosticOrderTestReport.getSeverity(),
                 diagnosticOrderTestReport.getApprovedBy(),
                 diagnosticOrderTestReport.getApprovedDate(),
@@ -54,15 +61,23 @@ public record DiagnosticOrderTestReportResponseVM(
                 diagnosticOrderTestReport.getLastModifiedDate(),
                 diagnosticOrderTestReport.getLastModifiedBy(),
                 diagnosticOrderTestReport.getAccessionNumber(),
-                false
+                false,
+                null
         );
     }
 
-    public static DiagnosticOrderTestReportResponseVM ofEntityWithNote(DiagnosticOrderTestReport diagnosticOrderTestReport, boolean hasNote) {
+    public static DiagnosticOrderTestReportResponseVM ofEntityWithNote(
+            DiagnosticOrderTestReport diagnosticOrderTestReport,
+            boolean hasNote,
+            String testName
+    ) {
         return new DiagnosticOrderTestReportResponseVM(
                 diagnosticOrderTestReport.getId(),
                 diagnosticOrderTestReport.getOrderTestId(),
                 diagnosticOrderTestReport.getReport(),
+                diagnosticOrderTestReport.getRadiologistInformation(),
+                diagnosticOrderTestReport.getCriticalFindings(),
+                diagnosticOrderTestReport.getRadiologistComments(),
                 diagnosticOrderTestReport.getSeverity(),
                 diagnosticOrderTestReport.getApprovedBy(),
                 diagnosticOrderTestReport.getApprovedDate(),
@@ -80,8 +95,8 @@ public record DiagnosticOrderTestReportResponseVM(
                 diagnosticOrderTestReport.getLastModifiedDate(),
                 diagnosticOrderTestReport.getLastModifiedBy(),
                 diagnosticOrderTestReport.getAccessionNumber(),
-                hasNote
-
+                hasNote,
+                testName
         );
     }
 }

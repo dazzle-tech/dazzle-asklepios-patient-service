@@ -12,6 +12,7 @@ import com.dazzle.asklepios.service.DiagnosticOrderTestResultService;
 import com.dazzle.asklepios.service.DiagnosticOrderTestResultStatusService;
 import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.BulkIdsDTO;
 import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.BulkRejectDTO;
+import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.DiagnosticOrderTestResultBulkCreateDTO;
 import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.DiagnosticOrderTestResultCreateDTO;
 import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.DiagnosticOrderTestResultRejectDTO;
 import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.DiagnosticOrderTestResultUpdateDTO;
@@ -19,6 +20,7 @@ import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.Re
 import com.dazzle.asklepios.web.rest.Helper.PaginationUtil;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import com.dazzle.asklepios.web.rest.vm.laboratory.DiagnosticOrderTestResultResponseVM;
+import com.dazzle.asklepios.web.rest.vm.laboratory.DiagnosticOrderTestResultResultsVM;
 import com.dazzle.asklepios.web.rest.vm.laboratory.LabResultLogResponseVM;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.validation.Valid;
@@ -126,6 +128,19 @@ public class DiagnosticOrderTestResultController {
                 ))
                 .body(DiagnosticOrderTestResultResponseVM.ofEntity(saved));
     }
+    @PostMapping("/diagnostic-order-tests-results/bulk")
+    public ResponseEntity<Void> createBulk(
+            @Valid @RequestBody DiagnosticOrderTestResultBulkCreateDTO dto
+    ) {
+        LOG.debug(
+                "[DiagnosticOrderTestResult] BULK CREATE - count={}",
+                dto.results().size()
+        );
+
+        service.createBulk(dto.results());
+
+        return ResponseEntity.ok().build();
+    }
 
     // =========================================================
     // UPDATE
@@ -176,13 +191,26 @@ public class DiagnosticOrderTestResultController {
         String username = currentUsername();
 
         DiagnosticOrderTestResult updated =
-                statusService.toggleReview(id, username);
+                service.toggleReview(id, username);
 
         return ResponseEntity.ok(
                 DiagnosticOrderTestResultResponseVM.ofEntity(updated)
         );
     }
+    @PostMapping("/diagnostic-order-tests-results/bulk-toggle-review")
+    public ResponseEntity<Void> bulkToggleReview(
+            @RequestBody BulkIdsDTO dto
+    ) {
 
+        String username = currentUsername();
+
+        service.bulkToggleReview(
+                dto.ids(),
+                username
+        );
+
+        return ResponseEntity.ok().build();
+    }
     // =========================================================
     // APPROVE (BUSINESS LOGIC INSIDE SERVICE)
     // =========================================================
@@ -338,7 +366,10 @@ public class DiagnosticOrderTestResultController {
             List<Long> patientIdIn,
 
             @RequestParam(name = "orderNumber", required = false)
-            Long orderNumber,
+            String orderNumber,
+
+            @RequestParam(name = "encounterNumber", required = false)
+            String encounterNumber,
 
             @ParameterObject Pageable pageable
     ) {
@@ -356,6 +387,9 @@ public class DiagnosticOrderTestResultController {
                     boolean needOrderNumberFilter =
                             orderNumber != null;
 
+                    boolean needEncounterNumberFilter =
+                            encounterNumber != null && !encounterNumber.isBlank();
+
                     boolean needPatientIdFilter =
                             patientIdIn != null && !patientIdIn.isEmpty();
 
@@ -367,6 +401,7 @@ public class DiagnosticOrderTestResultController {
                             needOrderIdFilter ||
                                     needOrderFilter ||
                                     needOrderNumberFilter ||
+                                    needEncounterNumberFilter ||
                                     needPatientIdFilter ||
                                     needPatientFilter;
 
@@ -396,11 +431,24 @@ public class DiagnosticOrderTestResultController {
                             subPredicates.add(orderRoot.get("fromDepartmentId").in(fromDepartmentIn));
                         }
 
-                        if (needOrderNumberFilter) {
-                            subPredicates.add(criteriaBuilder.equal(
-                                    orderRoot.get("orderNumber"),
-                                    orderNumber
-                            ));
+                        if (needOrderNumberFilter && orderNumber != null && !orderNumber.isBlank()) {
+                            subPredicates.add(
+                                    criteriaBuilder.like(
+                                            criteriaBuilder.lower(orderRoot.get("orderNumber")),
+                                            "%" + orderNumber.trim().toLowerCase() + "%"
+                                    )
+                            );
+                        }
+
+                        if (needEncounterNumberFilter) {
+                            var encounterRoot = orderRoot.join("encounter");
+
+                            subPredicates.add(
+                                    criteriaBuilder.like(
+                                            criteriaBuilder.lower(encounterRoot.get("encounterNumber")),
+                                            "%" + encounterNumber.trim().toLowerCase() + "%"
+                                    )
+                            );
                         }
 
                         if (needPatientIdFilter) {
@@ -554,6 +602,106 @@ public class DiagnosticOrderTestResultController {
 
         return new ResponseEntity<>(page.getContent(), headers, HttpStatus.OK);
     }
+
+    @GetMapping("/diagnostic-order-tests-results/ids")
+    public ResponseEntity<List<Long>> filterIds(
+            @RequestParam(name = "orderIdIn", required = false)
+            List<Long> orderIdInFilter,
+
+            @RequestParam(name = "orderTestId", required = false)
+            Long orderTestIdFilter,
+
+            @RequestParam(name = "profileTestId", required = false)
+            Long profileTestIdFilter,
+
+            @RequestParam(name = "markerIn", required = false)
+            List<TestResultMarker> markerInFilter,
+
+            @RequestParam(name = "excludeMarkerIn", required = false)
+            List<TestResultMarker> excludeMarkerInFilter,
+
+            @RequestParam(name = "processingStatus", required = false)
+            DiagnosticStatus processingStatusFilter,
+
+            @RequestParam(name = "approvedBy", required = false)
+            String approvedByFilter,
+
+            @RequestParam(name = "rejectedBy", required = false)
+            String rejectedByFilter,
+
+            @RequestParam(name = "reviewBy", required = false)
+            String reviewByFilter,
+
+            @RequestParam(name = "approvedDateFrom", required = false)
+            Instant approvedDateFromFilter,
+
+            @RequestParam(name = "approvedDateTo", required = false)
+            Instant approvedDateToFilter,
+
+            @RequestParam(name = "rejectedDateFrom", required = false)
+            Instant rejectedDateFromFilter,
+
+            @RequestParam(name = "rejectedDateTo", required = false)
+            Instant rejectedDateToFilter,
+
+            @RequestParam(name = "reviewDateFrom", required = false)
+            Instant reviewDateFromFilter,
+
+            @RequestParam(name = "reviewDateTo", required = false)
+            Instant reviewDateToFilter,
+
+            @RequestParam(name = "reviewed", required = false)
+            Boolean reviewed,
+
+            @RequestParam(name = "fromDepartmentIn", required = false)
+            List<Long> fromDepartmentIn,
+
+            @RequestParam(name = "patientName", required = false)
+            String patientName,
+
+            @RequestParam(name = "mrn", required = false)
+            String mrn,
+
+            @RequestParam(name = "patientIdIn", required = false)
+            List<Long> patientIdIn,
+
+            @RequestParam(name = "orderNumber", required = false)
+            String orderNumber,
+
+            @RequestParam(name = "encounterNumber", required = false)
+            String encounterNumber
+    ) {
+
+        Specification<DiagnosticOrderTestResult> specification =
+                service.buildResultSpecification(
+                        orderIdInFilter,
+                        orderTestIdFilter,
+                        profileTestIdFilter,
+                        markerInFilter,
+                        excludeMarkerInFilter,
+                        processingStatusFilter,
+                        approvedByFilter,
+                        rejectedByFilter,
+                        reviewByFilter,
+                        approvedDateFromFilter,
+                        approvedDateToFilter,
+                        rejectedDateFromFilter,
+                        rejectedDateToFilter,
+                        reviewDateFromFilter,
+                        reviewDateToFilter,
+                        reviewed,
+                        fromDepartmentIn,
+                        patientName,
+                        mrn,
+                        patientIdIn,
+                        orderNumber,
+                        encounterNumber
+                );
+
+        return ResponseEntity.ok(
+                service.resultFilterIds(specification)
+        );
+    }
     // =========================================================
     // INTERNAL ENDPOINTS
     // =========================================================
@@ -588,6 +736,181 @@ public class DiagnosticOrderTestResultController {
         );
     }
 
+    @GetMapping("/diagnostic-order-tests-results/results-page")
+    public ResponseEntity<List<DiagnosticOrderTestResultResultsVM>> getResultsPage(
+
+            @RequestParam(name = "resultDateFrom", required = false)
+            Instant resultDateFrom,
+
+            @RequestParam(name = "resultDateTo", required = false)
+            Instant resultDateTo,
+
+            @RequestParam(name = "showAbnormalOnly", required = false)
+            Boolean showAbnormalOnly,
+
+            @ParameterObject Pageable pageable
+    ) {
+
+        Specification<DiagnosticOrderTestResult> resultSpecification =
+                (testResultRoot, criteriaQuery, criteriaBuilder) -> {
+
+                    List<Predicate> predicates = new ArrayList<>();
+
+                    // =====================================================
+                    // RESULT DATE FROM
+                    // =====================================================
+
+                    if (resultDateFrom != null) {
+
+                        predicates.add(
+                                criteriaBuilder.greaterThanOrEqualTo(
+                                        testResultRoot.get("createdDate"),
+                                        resultDateFrom
+                                )
+                        );
+                    }
+
+                    // =====================================================
+                    // RESULT DATE TO
+                    // =====================================================
+
+                    if (resultDateTo != null) {
+
+                        predicates.add(
+                                criteriaBuilder.lessThanOrEqualTo(
+                                        testResultRoot.get("createdDate"),
+                                        resultDateTo
+                                )
+                        );
+                    }
+
+                    // =====================================================
+                    // SHOW ABNORMAL ONLY
+                    // =====================================================
+
+                    if (Boolean.TRUE.equals(showAbnormalOnly)) {
+
+                        predicates.add(
+                                testResultRoot.get("marker").in(
+                                        TestResultMarker.UPPER_LIMIT,
+                                        TestResultMarker.LOWER_LIMIT,
+                                        TestResultMarker.ABNORMAL_MARKER,
+                                        TestResultMarker.CRITICAL_UPPER,
+                                        TestResultMarker.CRITICAL_LOWER
+                                )
+                        );
+                    }
+
+                    return criteriaBuilder.and(
+                            predicates.toArray(new Predicate[0])
+                    );
+                };
+
+        Page<DiagnosticOrderTestResultResultsVM> page =
+                service.resultsPage(
+                        resultSpecification,
+                        pageable
+                );
+
+        HttpHeaders headers =
+                PaginationUtil.generatePaginationHttpHeaders(
+                        ServletUriComponentsBuilder.fromCurrentRequest(),
+                        page
+                );
+
+        return new ResponseEntity<>(
+                page.getContent(),
+                headers,
+                HttpStatus.OK
+        );
+    }
+
+    @GetMapping("/diagnostic-order-tests-results/all")
+    public ResponseEntity<List<DiagnosticOrderTestResultResponseVM>> getAllTestResults(
+
+            @RequestParam(name = "resultDateFrom", required = false)
+            Instant resultDateFrom,
+
+            @RequestParam(name = "resultDateTo", required = false)
+            Instant resultDateTo,
+
+            @RequestParam(name = "showAbnormalOnly", required = false)
+            Boolean showAbnormalOnly,
+
+            @ParameterObject Pageable pageable
+    ) {
+
+        Specification<DiagnosticOrderTestResult> resultSpecification =
+                (testResultRoot, criteriaQuery, criteriaBuilder) -> {
+
+                    List<Predicate> predicates = new ArrayList<>();
+
+                    // =====================================================
+                    // RESULT DATE FROM
+                    // =====================================================
+
+                    if (resultDateFrom != null) {
+                        predicates.add(
+                                criteriaBuilder.greaterThanOrEqualTo(
+                                        testResultRoot.get("createdDate"),
+                                        resultDateFrom
+                                )
+                        );
+                    }
+
+                    // =====================================================
+                    // RESULT DATE TO
+                    // =====================================================
+
+                    if (resultDateTo != null) {
+                        predicates.add(
+                                criteriaBuilder.lessThanOrEqualTo(
+                                        testResultRoot.get("createdDate"),
+                                        resultDateTo
+                                )
+                        );
+                    }
+
+                    // =====================================================
+                    // SHOW ABNORMAL ONLY
+                    // =====================================================
+
+                    if (Boolean.TRUE.equals(showAbnormalOnly)) {
+                        predicates.add(
+                                testResultRoot.get("marker").in(
+                                        TestResultMarker.UPPER_LIMIT,
+                                        TestResultMarker.LOWER_LIMIT,
+                                        TestResultMarker.ABNORMAL_MARKER,
+                                        TestResultMarker.CRITICAL_UPPER,
+                                        TestResultMarker.CRITICAL_LOWER
+                                )
+                        );
+                    }
+
+                    return criteriaBuilder.and(
+                            predicates.toArray(new Predicate[0])
+                    );
+                };
+
+        Page<DiagnosticOrderTestResultResponseVM> page =
+                service.resultFilter(
+                        resultSpecification,
+                        pageable
+                );
+
+        HttpHeaders headers =
+                PaginationUtil.generatePaginationHttpHeaders(
+                        ServletUriComponentsBuilder.fromCurrentRequest(),
+                        page
+                );
+
+        return new ResponseEntity<>(
+                page.getContent(),
+                headers,
+                HttpStatus.OK
+        );
+    }
+
     @GetMapping("/lab-result-logs/by-result/{resultId}")
     public ResponseEntity<List<LabResultLogResponseVM>> getByResultId(@PathVariable Long resultId) {
         LOG.debug("[LabResultLog] GET_BY_RESULT_ID - request received. resultId={}", resultId);
@@ -616,5 +939,37 @@ public class DiagnosticOrderTestResultController {
                 dto.ids().size(), dto.ids(), dto.rejectedReason());
         statusService.bulkReject(dto.ids(), currentUsername(), dto.rejectedReason());
         return ResponseEntity.ok().build();
+    }
+
+    /**
+     * Calculates the normal range and marker of a result for the patient of its visit and saves them.
+     *
+     * @param id result id
+     * @return updated result mapped to response VM (HTTP 200)
+     */
+    @PostMapping("/diagnostic-order-tests-results/{id}/calculate-normal-range")
+    public ResponseEntity<DiagnosticOrderTestResultResponseVM> calculateNormalRange(@PathVariable Long id) {
+        LOG.debug("REST calculate-normal-range DiagnosticOrderTestResult id={}", id);
+        DiagnosticOrderTestResult saved = service.calculateAndSaveNormalRange(id);
+        return ResponseEntity.ok(DiagnosticOrderTestResultResponseVM.ofEntity(saved));
+    }
+
+    /**
+     * Calculates the normal range and marker for multiple results and saves them.
+     *
+     * @param dto result ids
+     * @return updated results mapped to response VMs (HTTP 200)
+     */
+    @PostMapping("/diagnostic-order-tests-results/bulk-calculate-normal-range")
+    public ResponseEntity<List<DiagnosticOrderTestResultResponseVM>> bulkCalculateNormalRange(
+            @Valid @RequestBody BulkIdsDTO dto
+    ) {
+        LOG.debug("REST bulk-calculate-normal-range DiagnosticOrderTestResult count={} ids={}",
+                dto.ids().size(), dto.ids());
+        List<DiagnosticOrderTestResultResponseVM> body = service.calculateAndSaveNormalRanges(dto.ids())
+                .stream()
+                .map(DiagnosticOrderTestResultResponseVM::ofEntity)
+                .toList();
+        return ResponseEntity.ok(body);
     }
 }

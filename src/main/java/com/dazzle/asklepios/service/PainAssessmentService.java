@@ -46,6 +46,7 @@ public class PainAssessmentService {
     private final PatientEncounterRepository patientEncounterRepository;
     private final NotificationHelper notificationHelper;
     private final DepartmentHelper departmentHelper;
+    private final ReopenSessionAuditContext reopenSessionAuditContext;
 
     public PainAssessment create(PainAssessmentCreateDTO dto) {
         LOG.info("[CREATE] PainAssessment payload={}", dto);
@@ -71,13 +72,14 @@ public class PainAssessmentService {
                     .encounterId(encounter.getId())
                     .painDegree(calculatePainDegree(dto.painLevel()))
                     .painLevel(dto.painLevel())
+                    .painAssessmentType(dto.painAssessmentType())
                     .painPattern(dto.painPattern())
                     .painDescription(dto.painDescription())
                     .isActive(true)
                     .build();
 
+            reopenSessionAuditContext.applyOpenSession(encounter.getId());
             PainAssessment saved = painAssessmentRepository.saveAndFlush(entity);
-
 
             notificationForSeverePain(saved, patient, encounter);
 
@@ -92,6 +94,7 @@ public class PainAssessmentService {
         LOG.info("[UPDATE] PainAssessment id={} payload={}", targetId, dto);
 
         return painAssessmentRepository.findById(targetId).map(entity -> {
+            Long ownedEncounterId = entity.getEncounterId();
 
             Patient patient = patientRepository.findById(dto.patientId())
                     .orElseThrow(() -> new NotFoundAlertException(
@@ -109,11 +112,13 @@ public class PainAssessmentService {
             entity.setEncounterId(encounter.getId());
             entity.setPainDegree(calculatePainDegree(dto.painLevel()));
             entity.setPainLevel(dto.painLevel());
+            entity.setPainAssessmentType(dto.painAssessmentType());
             entity.setPainPattern(dto.painPattern());
             entity.setPainDescription(dto.painDescription());
             entity.setIsActive(dto.isActive());
 
             try {
+                reopenSessionAuditContext.applyOpenSession(ownedEncounterId);
                 PainAssessment saved = painAssessmentRepository.saveAndFlush(entity);
 
                 notificationForSeverePain(saved, patient, encounter);
@@ -149,7 +154,9 @@ public class PainAssessmentService {
                         dayEnd
                 )
                 .ifPresentOrElse(painAssessment -> {
+                    Long ownedEncounterId = painAssessment.getEncounterId();
                     painAssessment.setIsActive(false);
+                    reopenSessionAuditContext.applyOpenSession(ownedEncounterId);
                     painAssessmentRepository.flush();
                     LOG.debug(
                             "[RESET ACTIVE] Reset done. painAssessmentId={} encounterId={}",
@@ -186,7 +193,8 @@ public class PainAssessmentService {
         }
 
         return switch (painLevel) {
-            case LEVEL_0, LEVEL_1, LEVEL_2, LEVEL_3 -> Severity.MILD_MINOR;
+            case LEVEL_0 -> Severity.NOTHING;
+            case  LEVEL_1, LEVEL_2, LEVEL_3 -> Severity.MILD_MINOR;
             case LEVEL_4, LEVEL_5, LEVEL_6, LEVEL_7 -> Severity.MODERATE;
             case LEVEL_8, LEVEL_9, LEVEL_10 -> Severity.SEVERE;
         };

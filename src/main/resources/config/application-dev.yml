@@ -15,8 +15,40 @@ management:
 service:
   asklepios-setup-service-url: http://localhost:8082
   asklepios-notification-service-url: http://localhost:8090
+
+waseel:
+  api:
+    base-url: https://api.stg-eclaims.waseel.com
+    username: ${WASEEL_USERNAME:abh706}
+    password: ${WASEEL_PASSWORD:abhclm706}
+    provider-id: ${WASEEL_PROVIDER_ID:706}
+    nphies-id: ${WASEEL_NPHIES_ID:10000000003170}
+    system-type: ${WASEEL_SYSTEM_TYPE:1}
+    timeout-seconds: 90
+
 application:
   asklepios-application-url: http://localhost:3100//#
+  pos:
+    nami:
+      base-url: https://mw-uat.namipay.com.sa
+      client-id: nami
+      client-secret: nami_11235711
+      purchase-endpoint: /api/payments/performTransaction
+      refund-endpoint: /api/payments/performTransaction
+      reversal-endpoint: /api/payments/performTransaction
+      register-endpoint: /api/terminals/register
+      terminal-by-serial-number-endpoint: /api/terminals/terminalBySerialNo/{terminalSerialNumber}
+      webhook-generate-url-endpoint: ${NAMI_WEBHOOK_GENERATE_URL_ENDPOINT:/api/webhooks/generate-url}
+      webhook-register-endpoint: ${NAMI_WEBHOOK_REGISTER_ENDPOINT:/api/webhooks/register}
+      webhook-base-url: ${NAMI_WEBHOOK_BASE_URL:https://api-tst.onehealth.com.sa}
+      webhook-path: ${NAMI_WEBHOOK_PATH:/api/patient/point-of-sale-transactions/webhook}
+      webhook-signature-algorithm: ${NAMI_WEBHOOK_SIGNATURE_ALGORITHM:HMAC_SHA256}
+      webhook-token-expiry-hours: ${NAMI_WEBHOOK_TOKEN_EXPIRY_HOURS:24}
+      webhook-retry-attempts: ${NAMI_WEBHOOK_RETRY_ATTEMPTS:3}
+pacs:
+  base-url: https://him.onehealth.com.sa/api/method/casting.casting.dicom_share.get_dicom_studies_by_accession_number
+  token: YmNhYTQ4ZTVjODQ5MWZiOjQ2MzU1ODU5MTM0NDcyMw==
+  expires-in-hours: 48
 
 spring:
   devtools:
@@ -33,6 +65,7 @@ spring:
     url: jdbc:postgresql://localhost:5433/postgres
     username: postgres
     password: qse123H
+
     hikari:
       poolName: Hikari
       auto-commit: false
@@ -55,6 +88,8 @@ patient:
         # Token is valid 24 hours
         token-validity-in-seconds: 86400
         token-validity-in-seconds-for-remember-me: 2592000
+  portal:
+    secret: ${PATIENT_PORTAL_SECRET:dev-patient-portal-secret}
   logging:
     use-json-format: false # By default, logs are not in Json format
     logstash: # Forward logs to logstash over a socket, used by LoggingConfiguration
@@ -62,6 +97,10 @@ patient:
       host: localhost
       port: 5000
       ring-buffer-size: 512
+    level:
+      com.dazzle.asklepios.integration.waseel: DEBUG
+      feign: DEBUG
+
   attachments:
     bucket: asklepios
     region: sfo3
@@ -70,7 +109,7 @@ patient:
     secretAccessKey: mNFZKBA/BPXTHVUsde8y/2MslOn7zZEiPzwfIuhLrx4
     presignExpirySeconds: 300
     maxBytes: 52428800
-    allowed: application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/jpeg,image/png,text/plain
+    allowed: application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/jpeg,image/png,text/plain,audio/webm,audio/mp4,audio/mpeg,audio/wav,audio/ogg
   appointment:
     auto-no-show:
       job-zone: Asia/Hebron
@@ -81,3 +120,11 @@ patient:
       zone: "Asia/Gaza"
       springdoc:
       pre-loading-enabled: true
+    template-interval-ending-soon:
+      cron: "0 0 7 * * *"
+      zone: "Asia/Gaza"
+      lead-days: 7
+  ambient-scribe:
+    audio-retention:
+      cron: "0 30 2 * * *"
+      zone: "Asia/Gaza"

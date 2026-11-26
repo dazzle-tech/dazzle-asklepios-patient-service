@@ -1,8 +1,10 @@
 package com.dazzle.asklepios.service;
 
 import com.dazzle.asklepios.domain.EncounterAssessment;
+import com.dazzle.asklepios.domain.EncounterAssessmentLog;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientEncounter;
+import com.dazzle.asklepios.repository.EncounterAssessmentLogRepository;
 import com.dazzle.asklepios.repository.EncounterAssessmentRepository;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
@@ -20,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
@@ -33,16 +36,21 @@ public class EncounterAssessmentService {
     private final EncounterAssessmentRepository encounterAssessmentRepository;
     private final PatientRepository patientRepository;
     private final PatientEncounterRepository patientEncounterRepository;
-
     private static final String ENTITY_NAME = "EncounterAssessment";
+    private final EncounterAssessmentLogRepository encounterAssessmentLogRepository;
+    private final ReopenSessionAuditContext reopenSessionAuditContext;
 
     public EncounterAssessmentService(
             EncounterAssessmentRepository encounterAssessmentRepository,
             PatientRepository patientRepository,
-            PatientEncounterRepository patientEncounterRepository) {
+            PatientEncounterRepository patientEncounterRepository,
+            EncounterAssessmentLogRepository encounterAssessmentLogRepository,
+            ReopenSessionAuditContext reopenSessionAuditContext) {
         this.encounterAssessmentRepository = encounterAssessmentRepository;
         this.patientRepository = patientRepository;
         this.patientEncounterRepository = patientEncounterRepository;
+        this.encounterAssessmentLogRepository = encounterAssessmentLogRepository;
+        this.reopenSessionAuditContext = reopenSessionAuditContext;
     }
 
     public EncounterAssessment create(EncounterAssessmentCreateDTO createRequest) {
@@ -53,12 +61,15 @@ public class EncounterAssessmentService {
 
         EncounterAssessment entity = EncounterAssessment.builder()
                 .patient(patient)
-                .encounterId(createRequest.encounterId())
+                .encounterId(patientEncounter.getId())
                 .assessment(createRequest.assessment())
                 .build();
 
+        reopenSessionAuditContext.applyOpenSession(patientEncounter.getId());
+
         try {
-            return encounterAssessmentRepository.saveAndFlush(entity);
+            EncounterAssessment saved = encounterAssessmentRepository.saveAndFlush(entity);
+            return saved;
 
         } catch (DataIntegrityViolationException | JpaSystemException ex) {
             handleConstraintsOnCreateOrUpdate(ex);
@@ -80,6 +91,9 @@ public class EncounterAssessmentService {
                         "notfound"
                 ));
 
+        Long ownedEncounterId = existing.getEncounterId();
+        reopenSessionAuditContext.applyOpenSession(ownedEncounterId);
+
         Patient patient = loadPatient(updateRequest.patientId());
         PatientEncounter patientEncounter = loadEncounter(updateRequest.encounterId());
 
@@ -89,7 +103,8 @@ public class EncounterAssessmentService {
         existing.setLastModifiedDate(Instant.now());
 
         try {
-            return encounterAssessmentRepository.saveAndFlush(existing);
+            EncounterAssessment saved = encounterAssessmentRepository.saveAndFlush(existing);
+            return saved;
 
         } catch (DataIntegrityViolationException | JpaSystemException ex) {
             handleConstraintsOnCreateOrUpdate(ex);
@@ -180,6 +195,11 @@ public class EncounterAssessmentService {
                         ENTITY_NAME,
                         "Encounter not found with id " + encounterId
                 ));
+    }
+
+    @Transactional(readOnly = true)
+    public List<EncounterAssessmentLog> getAssessmentHistory(Long assessmentId) {
+        return encounterAssessmentLogRepository.findByEncounterAssessmentIdOrderByLogDateDesc(assessmentId);
     }
 
 }

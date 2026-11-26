@@ -1,6 +1,8 @@
 package com.dazzle.asklepios.web.rest;
 
+import com.dazzle.asklepios.domain.PatientEncounter;
 import com.dazzle.asklepios.domain.VitalSigns;
+import com.dazzle.asklepios.service.PatientEncounterService;
 import com.dazzle.asklepios.service.VitalSignsService;
 import com.dazzle.asklepios.service.dto.vitalSigns.VitalSignsCreateDTO;
 import com.dazzle.asklepios.service.dto.vitalSigns.VitalSignsUpdateDTO;
@@ -12,6 +14,7 @@ import com.dazzle.asklepios.web.rest.vm.observations.OxygenSaturationResponseVM;
 import com.dazzle.asklepios.web.rest.vm.observations.PulseRateResponseVM;
 import com.dazzle.asklepios.web.rest.vm.observations.RespiratoryRateResponseVM;
 import com.dazzle.asklepios.web.rest.vm.observations.TemperatureResponseVM;
+import com.dazzle.asklepios.web.rest.vm.observations.VitalSignsFieldHistoryVM;
 import com.dazzle.asklepios.web.rest.vm.observations.VitalSignsResponseVM;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -52,6 +55,7 @@ public class VitalSignsController {
     private static final String ENTITY_NAME = "vitalSigns";
 
     private final VitalSignsService vitalSignsService;
+    private final PatientEncounterService patientEncounterService;
 
     @PostMapping("/vital-signs")
     public ResponseEntity<VitalSigns> create(@Valid @RequestBody VitalSignsCreateDTO dto) {
@@ -120,6 +124,15 @@ public class VitalSignsController {
                 .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
+    @GetMapping("/vital-signs/encounter/{encounterId}/history")
+    @Transactional(readOnly = true)
+    public ResponseEntity<List<VitalSignsFieldHistoryVM>> findHistoryByEncounter(
+            @PathVariable @NotNull Long encounterId
+    ) {
+        LOG.debug("[REST][FIND HISTORY BY ENCOUNTER] encounterId={}", encounterId);
+        return ResponseEntity.ok(vitalSignsService.findFieldHistoryByEncounterId(encounterId));
+    }
+
 
 @GetMapping("/vital-signs/patient/{patientId}/between-dates")
 @Transactional(readOnly = true)
@@ -142,16 +155,33 @@ public ResponseEntity<List<VitalSignsResponseVM>> findByPatientBetweenDates(
     Page<VitalSignsResponseVM> page =
             vitalSignsService
                     .findVitalSignsByPatientIdBetweenDates(patientId, from, to, pageable)
-                    .map(vitalSigns -> VitalSignsResponseVM.builder()
-                            .temperature(vitalSigns.getTemperature())
-                            .pulseRate(vitalSigns.getHeartRate())
-                            .respiratoryRate(vitalSigns.getRespiratoryRate())
-                            .bloodPressureSystolic(vitalSigns.getBloodPressureSystolic())
-                            .bloodPressureDiastolic(vitalSigns.getBloodPressureDiastolic())
-                            .oxygenSaturation(vitalSigns.getOxygenSaturation())
-                            .createdAt(vitalSigns.getCreatedDate())
-                            .build()
-                    );
+                    .map(vitalSigns -> {
+
+                        PatientEncounter encounter = vitalSigns.getEncounterId() != null
+                                ? patientEncounterService.getById(vitalSigns.getEncounterId())
+                                : null;
+
+                        String encounterNumber = encounter != null
+                                ? encounter.getEncounterNumber()
+                                : null;
+
+                        return VitalSignsResponseVM.builder()
+                                .fluidStatus(vitalSigns.getFluidStatus())
+                                .edema(vitalSigns.getEdema())
+                                .urineOutput(vitalSigns.getUrineOutput())
+                                .temperature(vitalSigns.getTemperature())
+                                .pulseRate(vitalSigns.getHeartRate())
+                                .respiratoryRate(vitalSigns.getRespiratoryRate())
+                                .bloodPressureSystolic(vitalSigns.getBloodPressureSystolic())
+                                .bloodPressureDiastolic(vitalSigns.getBloodPressureDiastolic())
+                                .oxygenSaturation(vitalSigns.getOxygenSaturation())
+                                .createdAt(vitalSigns.getCreatedDate())
+                                .createdBy(vitalSigns.getCreatedBy())
+                                .encounterId(vitalSigns.getEncounterId())
+                                .encounterNumber(encounterNumber)
+                                .isActive(vitalSigns.getIsActive())
+                                .build();
+                    });
 
     HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(
             ServletUriComponentsBuilder.fromCurrentRequest(),

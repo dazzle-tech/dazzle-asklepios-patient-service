@@ -33,6 +33,13 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long>,
 
     List<Appointment> findByAvailabilityGenerationBatch_IdAndStatusAndStartDatetimeGreaterThanAndBookingModeInOrderByStartDatetimeAsc(Long availabilityGenerationBatchId, AppointmentStatus status, Instant startDatetime, List<BookingMode> bookingMode);
 
+    List<Appointment> findByAvailabilityGenerationBatch_IdAndStatusAndStartDatetimeGreaterThanEqualAndBookingModeInAndPatientIsNullOrderByStartDatetimeAsc(
+            Long availabilityGenerationBatchId,
+            AppointmentStatus status,
+            Instant startDatetime,
+            List<BookingMode> bookingMode
+    );
+
     List<Appointment> findByStatusInAndStartDatetimeBetween(List<AppointmentStatus> status, Instant startDatetime, Instant endDatetime);
 
     List<Appointment> findByStatusInAndStartDatetimeBefore(
@@ -99,13 +106,6 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long>,
             List<BookingMode> bookingModes
     );
 
-    boolean existsByResourceTypeAndResourceIdAndStartDatetimeAndStatusNot(
-            TemplateType resourceType,
-            Long resourceId,
-            Instant startDatetime,
-            AppointmentStatus status
-    );
-
     @Override
     @EntityGraph(attributePaths = {"patient"})
     Page<Appointment> findAll(@Nullable Specification<Appointment> spec, Pageable pageable);
@@ -119,5 +119,37 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long>,
             AppointmentStatus status,
             BookingMode bookingMode
     );
+
+    List<Appointment> findByStartDatetimeGreaterThanEqualAndStartDatetimeLessThanAndStatusInOrderByStartDatetimeAsc(
+            Instant startDatetime,
+            Instant endDatetime,
+            List<AppointmentStatus> statuses
+    );
+
+    List<Appointment> findByStartDatetimeGreaterThanEqualAndStartDatetimeLessThanAndStatusAndBookingModeAndDepartmentIdAndPatientIsNullOrderByStartDatetimeAsc(
+            Instant startDatetime,
+            Instant endDatetime,
+            AppointmentStatus status,
+            BookingMode bookingMode,
+            Long departmentId
+    );
+
+    List<Appointment> findByFacilityIdAndDepartmentIdAndResourceTypeAndResourceIdAndStartDatetimeGreaterThanEqualAndStartDatetimeLessThanOrderByStartDatetimeAsc(
+            Long facilityId,
+            Long departmentId,
+            TemplateType resourceType,
+            Long resourceId,
+            Instant startDatetimeFrom,
+            Instant startDatetimeTo
+    );
+
+    List<Appointment> findByFacilityIdAndPatient_IdAndStartDatetimeGreaterThanEqualAndStartDatetimeLessThan(
+            Long facilityId,
+            Long patientId,
+            Instant startDatetimeFrom,
+            Instant startDatetimeTo
+    );
+
+    Page<Appointment> findByPatient_IdOrderByStartDatetimeDesc(Long patientId, Pageable pageable);
 }
 

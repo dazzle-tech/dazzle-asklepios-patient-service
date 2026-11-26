@@ -14,6 +14,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -21,6 +22,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.io.Serializable;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -44,9 +46,14 @@ public class PatientPrescriptionMedication extends AbstractAuditingEntity<Long> 
     @Column(name = "medications_id")
     private Long medicationsId;
 
-    @NotNull(message = "Active Ingredient Can not be null")
-    @Column(name ="active_ingredient_id" ,nullable = false)
-    private long activeIngredientId;
+    @Column(name = "pharmaceutical_id")
+    private Long pharmaceuticalId;
+
+    @Column(name = "other_medication_name", length = 255)
+    private String otherMedicationName;
+
+    @Column(name = "active_ingredient_id", nullable = false)
+    private Long activeIngredientId;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "instructions_type", nullable = false, length = 50)
@@ -55,8 +62,8 @@ public class PatientPrescriptionMedication extends AbstractAuditingEntity<Long> 
     @Column(name = "instructions", columnDefinition = "text")
     private String instructions;
 
-    @Column(name = "dose")
-    private Long dose;
+    @Column(name = "dose", precision = 10, scale = 2)
+    private BigDecimal dose;
 
     @Column(name = "does_unit", length = 100)
     private String doesUnit;
@@ -67,17 +74,21 @@ public class PatientPrescriptionMedication extends AbstractAuditingEntity<Long> 
     @Column(name = "frequency", length = 100)
     private String frequency;
 
-    @Column(name = "duration")
-    private Long duration;
+    @Column(name = "duration", precision = 10, scale = 2)
+    private BigDecimal duration;
 
     @Column(name = "duration_type", length = 50)
     private String durationType;
 
+    // Quantity to dispense (e.g. 7 tablets), filled from dose x frequency x duration and editable by the doctor.
+    @Column(name = "quantity", precision = 10, scale = 2)
+    private BigDecimal quantity;
+
     @Column(name = "chronic_medication", nullable = false)
     private Boolean chronicMedication = false;
 
-    @Column(name = "maximum_dose")
-    private Long maximumDose;
+    @Column(name = "maximum_dose", precision = 10, scale = 2)
+    private BigDecimal maximumDose;
 
 
 
@@ -117,5 +128,23 @@ public class PatientPrescriptionMedication extends AbstractAuditingEntity<Long> 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 50, nullable = false)
     private PrescriptionStatus status;
+    @Column(name = "cancellation_reason")
+    private String cancellationReason;
 
+    @Column(name = "cancelled_by", length = 50)
+    private String cancelledBy;
+    @Column(name = "cancelled_date")
+    private Instant cancelledDate;
+
+    // Dispensing status reported by the external pharmacy (Nahdi). A dispensed line cannot be edited or cancelled.
+    @Builder.Default
+    @Column(name = "is_dispensed", nullable = false)
+    private Boolean dispensed = false;
+
+    @Column(name = "dispensed_at")
+    private Instant dispensedAt;
+
+    // Pharmacy reference of the dispensing (e.g. invoice number).
+    @Column(name = "dispensing_reference", length = 100)
+    private String dispensingReference;
 }

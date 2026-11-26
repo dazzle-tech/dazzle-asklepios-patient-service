@@ -25,8 +25,7 @@ public record PatientDocumentUpdateDTO(
         @NotNull
         String number,
 
-        @NotNull
-        Boolean isPrimary
+        Boolean isCitizen
 
 ) implements Serializable {
 
@@ -37,7 +36,7 @@ public record PatientDocumentUpdateDTO(
                 doc.getCountryId(),
                 doc.getType(),
                 doc.getNumber(),
-                doc.getIsPrimary()
+                null
         );
     }
 }

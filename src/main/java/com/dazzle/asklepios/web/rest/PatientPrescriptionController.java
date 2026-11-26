@@ -3,7 +3,9 @@ package com.dazzle.asklepios.web.rest;
 import com.dazzle.asklepios.domain.PatientPrescription;
 import com.dazzle.asklepios.domain.enumeration.PrescriptionStatus;
 import com.dazzle.asklepios.domain.enumeration.PrescriptionUrgencyLevel;
+import com.dazzle.asklepios.integration.nahdi.service.NahdiIntegrationService;
 import com.dazzle.asklepios.service.PatientPrescriptionService;
+import com.dazzle.asklepios.service.SubmittedPrescriptionEditPolicy;
 import com.dazzle.asklepios.service.dto.patientPrescription.PatientPrescriptionCreateDto;
 import com.dazzle.asklepios.service.dto.patientPrescription.PatientPrescriptionUpdateDTO;
 import com.dazzle.asklepios.web.rest.Helper.PaginationUtil;
@@ -34,6 +36,16 @@ public class PatientPrescriptionController {
     private static final Logger LOG =
             LoggerFactory.getLogger(PatientPrescriptionController.class);
     private final PatientPrescriptionService patientPrescriptionService;
+    private final NahdiIntegrationService nahdiIntegrationService;
+    private final SubmittedPrescriptionEditPolicy submittedPrescriptionEditPolicy;
+
+    /** Whether the current user may change a submitted prescription (the UI locks it otherwise). */
+    public record EditAfterSubmitAccess(boolean allowed) {}
+
+    @GetMapping("/patient-prescriptions/edit-after-submit-access")
+    public ResponseEntity<EditAfterSubmitAccess> editAfterSubmitAccess() {
+        return ResponseEntity.ok(new EditAfterSubmitAccess(submittedPrescriptionEditPolicy.canCurrentUserEdit()));
+    }
 
 
     @PostMapping("/patient-prescriptions/create-or-get")
@@ -51,7 +63,7 @@ public class PatientPrescriptionController {
             @RequestParam(required = false) Long encounterId,
             @RequestParam(required = false) PrescriptionStatus status,
             @RequestParam(required = false) PrescriptionUrgencyLevel urgencyLevel,
-            @RequestParam(required = false) Long prescriptionNum,
+            @RequestParam(required = false) String prescriptionNum,
             @RequestParam(required = false, defaultValue = "false") boolean includeCanceled,
             Pageable pageable
     ) {
@@ -89,12 +101,17 @@ public class PatientPrescriptionController {
 
     @PostMapping("/patient-prescriptions/{id}/submit")
     public ResponseEntity<PatientPrescription> submit(
-            @PathVariable Long id
-
+            @PathVariable Long id,
+            @RequestParam(required = false) Boolean acceptUncoveredAsCash
     ) {
         LOG.debug("submit prescription for id ={}",id);
 
-        return ResponseEntity.ok(patientPrescriptionService.submit(id));
+        PatientPrescription submitted = patientPrescriptionService.submit(id, acceptUncoveredAsCash);
+
+        // Runs only after the submit transaction has committed successfully.
+        nahdiIntegrationService.sendPrescription(submitted.getId());
+
+        return ResponseEntity.ok(submitted);
     }
 
     @PostMapping("/patient-prescriptions/{id}/cancel")

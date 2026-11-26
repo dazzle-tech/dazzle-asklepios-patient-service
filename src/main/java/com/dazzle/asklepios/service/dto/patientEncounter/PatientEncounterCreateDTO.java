@@ -2,8 +2,9 @@ package com.dazzle.asklepios.service.dto.patientEncounter;
 
 import com.dazzle.asklepios.domain.enumeration.EncounterPriority;
 import com.dazzle.asklepios.domain.enumeration.EncounterReason;
-import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
 import com.dazzle.asklepios.domain.enumeration.EncounterType;
+import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.validation.constraints.NotNull;
 
@@ -37,11 +38,16 @@ public record PatientEncounterCreateDTO(
         Long followUpEncounterId,
 
         @NotNull
+        @JsonAlias("priority")
         EncounterPriority priorityLevel,
 
         String originType,
 
         String originName,
+
+        String promotionName,
+
+        String promotionCode,
 
         String notes,
 
@@ -50,7 +56,6 @@ public record PatientEncounterCreateDTO(
 
         @NotNull
         TreatmentStatus status,
-
         String chiefComplaint
 
 ) implements Serializable {

@@ -2,6 +2,7 @@ package com.dazzle.asklepios.service.helper;
 
 import com.dazzle.asklepios.client.notification.NotificationClient;
 import com.dazzle.asklepios.client.notification.dto.NotificationCreateDTO;
+import com.dazzle.asklepios.client.notification.dto.NotificationCreatedResponse;
 import com.dazzle.asklepios.client.notification.dto.NotificationResolvedRecipientDTO;
 import com.dazzle.asklepios.client.setup.OrganizationClient;
 import com.dazzle.asklepios.client.setup.SystemConfigurationClient;
@@ -12,16 +13,23 @@ import com.dazzle.asklepios.client.setup.dto.OrganizationDefinitionDTO;
 import com.dazzle.asklepios.client.setup.dto.PractitionerDTO;
 import com.dazzle.asklepios.client.setup.dto.UserDTO;
 import com.dazzle.asklepios.domain.Patient;
+import com.dazzle.asklepios.domain.enumeration.PatientActivityType;
 import com.dazzle.asklepios.domain.enumeration.SystemConfigKey;
 import com.dazzle.asklepios.domain.enumeration.notification.NotificationCode;
 import com.dazzle.asklepios.security.SecurityUtils;
+import com.dazzle.asklepios.service.PatientActivityService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Component
@@ -30,6 +38,7 @@ import java.util.Map;
 public class NotificationHelper {
 
     private final NotificationClient notificationClient;
+    private final PatientActivityService patientActivityService;
     private final UserDepartmentHelper userDepartmentHelper;
     private final UserClient userClient;
     private final DepartmentHelper departmentHelper;
@@ -37,7 +46,14 @@ public class NotificationHelper {
     private final SystemConfigurationClient systemConfigurationClient;
     private final FacilityHelper facilityHelper;
 
-    public void sendNotification(Long facilityId, NotificationCode code, Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule, Map<String, Object> data, String relatedEntityType, Long relatedEntityId) {
+    public void sendNotification(
+            Long facilityId,
+            NotificationCode code,
+            Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule,
+            Map<String, Object> data,
+            String relatedEntityType,
+            Long relatedEntityId) {
+
         try {
             if (code == null) {
                 log.warn("[NOTIFICATION] Skip notification because code is missing");
@@ -53,17 +69,28 @@ public class NotificationHelper {
                 );
                 return;
             }
-            String logoUrl = systemConfigurationClient.getResolvedValue(SystemConfigKey.SYSTEM_LOGO);
-            data.put("logo_url", logoUrl);
-            Long loggedInFacilityId = getLoggedInFacility();
-            if (loggedInFacilityId != null) {
-                FacilityDTO facilityDTO = facilityHelper.getFacility(loggedInFacilityId);
-                data.put("logged_in_facility_name", facilityDTO.name());
+
+            if (hasUserJwt() && !SecurityUtils.isPatientPortalUser()) {
+                applyAuthenticatedLogo(data);
+
+                Long loggedInFacilityId = getLoggedInFacility();
+
+                if (loggedInFacilityId != null) {
+                    FacilityDTO facilityDTO = facilityHelper.getFacility(loggedInFacilityId);
+
+                    if (facilityDTO != null && facilityDTO.name() != null) {
+                        data.put("logged_in_facility_name", facilityDTO.name());
+                    }
+                }
+            } else {
+                applyPublicLogo(data);
             }
+
             Map<String, Map<String, List<NotificationResolvedRecipientDTO>>> groupedRecipients =
                     groupRecipientsByLanguage(recipientsByRule);
 
-            for (Map.Entry<String, Map<String, List<NotificationResolvedRecipientDTO>>> languageEntry : groupedRecipients.entrySet()) {
+            for (Map.Entry<String, Map<String, List<NotificationResolvedRecipientDTO>>> languageEntry
+                    : groupedRecipients.entrySet()) {
 
                 String language = languageEntry.getKey();
 
@@ -78,8 +105,8 @@ public class NotificationHelper {
                         relatedEntityId
                 );
 
+                List<NotificationCreatedResponse> created;
                 try {
-
                     log.debug(
                             "[NOTIFICATION] Creating notification. language={}, code={}, recipients={}",
                             language,
@@ -87,21 +114,34 @@ public class NotificationHelper {
                             languageEntry.getValue()
                     );
 
-                    notificationClient.createNotification(dto);
-
+                    ResponseEntity<List<NotificationCreatedResponse>> response =
+                            notificationClient.createNotification(dto);
+                    created = response == null ? null : response.getBody();
                 } catch (Exception e) {
-
                     log.warn(
                             "[NOTIFICATION] Failed notification. language={}, code={}, error={}",
                             language,
                             code,
                             e.getMessage()
                     );
+                    continue;
+                }
+
+                try {
+                    recordPatientNotificationActivities(created, code, relatedEntityType, relatedEntityId);
+                } catch (Exception e) {
+                    log.warn(
+                            "[NOTIFICATION] Failed to record patient activity. language={}, code={}, error={}",
+                            language,
+                            code,
+                            e.getMessage()
+                    );
                 }
             }
+
         } catch (Exception e) {
             log.warn(
-                    "[NOTIFICATION] Failed notification. code={}, error={},recipientsByRule={},data={},relatedEntityType={},relatedEntityId={}",
+                    "[NOTIFICATION] Failed notification. code={}, error={}, recipientsByRule={}, data={}, relatedEntityType={}, relatedEntityId={}",
                     code,
                     e.getMessage(),
                     recipientsByRule,
@@ -112,25 +152,96 @@ public class NotificationHelper {
         }
     }
 
+    private void recordPatientNotificationActivities(
+            List<NotificationCreatedResponse> created,
+            NotificationCode code,
+            String relatedEntityType,
+            Long relatedEntityId
+    ) {
+        if (created == null || created.isEmpty()) {
+            return;
+        }
+
+        Long encounterId = "PATIENT_ENCOUNTER".equals(relatedEntityType) ? relatedEntityId : null;
+        Long appointmentId = "APPOINTMENT".equals(relatedEntityType) ? relatedEntityId : null;
+
+        for (NotificationCreatedResponse notification : created) {
+            if (notification == null
+                    || notification.getId() == null
+                    || notification.getRecipientId() == null
+                    || !"PATIENT".equalsIgnoreCase(notification.getRecipientType())) {
+                continue;
+            }
+
+            String channel = notification.getChannel() == null
+                    ? ""
+                    : notification.getChannel().trim().toUpperCase(Locale.ROOT);
+            PatientActivityType activityType = "EMAIL".equals(channel)
+                    ? PatientActivityType.EMAIL
+                    : PatientActivityType.SMS_OR_MESSAGING;
+
+            patientActivityService.recordOccurred(
+                    notification.getRecipientId(),
+                    encounterId,
+                    appointmentId,
+                    activityType,
+                    PatientActivityService.SOURCE_NOTIFICATION,
+                    notification.getId(),
+                    notificationNote(channel, code)
+            );
+        }
+    }
+
+    private String notificationNote(String channel, NotificationCode code) {
+        String channelLabel = switch (channel) {
+            case "EMAIL" -> "Email";
+            case "SMS" -> "SMS";
+            case "WHATSAPP" -> "WhatsApp";
+            case "PUSH" -> "Push";
+            case "IN_APP" -> "In-app";
+            default -> "Notification";
+        };
+        String event = code == null ? "notification" : code.name().toLowerCase(Locale.ROOT).replace('_', ' ');
+        return channelLabel + " notification sent to the patient: " + event + ".";
+    }
+
     public Map<String, List<NotificationResolvedRecipientDTO>> resolveRecipients(Long departmentId, String login, String createdByLogin, Patient patient, PractitionerDTO practitionerDTO, Boolean isScheduleNotification) {
         Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule = new LinkedHashMap<>();
-        List<OrganizationDefinitionDTO> organizationDefinitionList = organizationClient.getOrganization();
+        List<OrganizationDefinitionDTO> organizationDefinitionList = Boolean.TRUE.equals(isScheduleNotification)
+                ? organizationClient.getOrganizationInternal()
+                : organizationClient.getOrganization();
         OrganizationDefinitionDTO organizationDefinitionDTO = organizationDefinitionList.stream().findFirst().orElse(null);
 
         // Department users
         if (departmentId != null) {
-            List<NotificationResolvedRecipientDTO> departmentUsers =
-                    !isScheduleNotification ? buildDepartmentUserRecipients(departmentId, organizationDefinitionDTO) : buildDepartmentUserRecipientsForScheduledNotification(departmentId, organizationDefinitionDTO);
+            if (Boolean.TRUE.equals(isScheduleNotification)) {
+                List<NotificationResolvedRecipientDTO> departmentUsers =
+                        buildDepartmentUserRecipientsForScheduledNotification(departmentId, organizationDefinitionDTO);
 
-            if (!departmentUsers.isEmpty()) {
-                recipientsByRule.put("DEPARTMENT_USERS", departmentUsers);
-            }
+                if (!departmentUsers.isEmpty()) {
+                    recipientsByRule.put("DEPARTMENT_USERS", departmentUsers);
+                }
+            } else {
+                List<NotificationResolvedRecipientDTO> departmentUsers =
+                        buildDepartmentUserRecipients(departmentId, organizationDefinitionDTO);
 
-            List<NotificationResolvedRecipientDTO> physicianDepartmentUsers =
-                    buildPhysicianDepartmentUserRecipients(departmentId, organizationDefinitionDTO);
+                if (!departmentUsers.isEmpty()) {
+                    recipientsByRule.put("DEPARTMENT_USERS", departmentUsers);
+                }
 
-            if (!departmentUsers.isEmpty()) {
-                recipientsByRule.put("PHYSICIAN_DEPARTMENT_USERS", physicianDepartmentUsers);
+                List<NotificationResolvedRecipientDTO> physicianDepartmentUsers =
+                        buildPhysicianDepartmentUserRecipients(departmentId, organizationDefinitionDTO);
+
+                if (!departmentUsers.isEmpty()) {
+                    recipientsByRule.put("PHYSICIAN_DEPARTMENT_USERS", physicianDepartmentUsers);
+                }
+
+                List<NotificationResolvedRecipientDTO> nurseDepartmentUsers =
+                        buildNurseDepartmentUserRecipients(departmentId, organizationDefinitionDTO);
+
+                if (!departmentUsers.isEmpty()) {
+                    recipientsByRule.put("NURSE_DEPARTMENT_USERS", nurseDepartmentUsers);
+                }
             }
 
             List<NotificationResolvedRecipientDTO> nurseDepartmentUsers =
@@ -158,8 +269,8 @@ public class NotificationHelper {
             }
         }
 
-        // Created by user
-        if (createdByLogin != null && !createdByLogin.isBlank()) {
+        // Created by user. Scheduled jobs have no user token, so this authenticated lookup is skipped.
+        if (!Boolean.TRUE.equals(isScheduleNotification) && createdByLogin != null && !createdByLogin.isBlank()) {
             NotificationResolvedRecipientDTO createdByUser =
                     buildCreatedByUserRecipient(createdByLogin, organizationDefinitionDTO);
 
@@ -189,6 +300,12 @@ public class NotificationHelper {
 
             if (patientPhoneRecipient != null) {
                 recipientsByRule.put("PATIENT_PHONE", List.of(patientPhoneRecipient));
+            }
+            NotificationResolvedRecipientDTO patientPushRecipient =
+                    buildPatientPushRecipient(patient, organizationDefinitionDTO);
+
+            if (patientPushRecipient != null) {
+                recipientsByRule.put("PATIENT_USER", List.of(patientPushRecipient));
             }
         }
 
@@ -285,6 +402,12 @@ public class NotificationHelper {
 
             if (patientPhoneRecipient != null) {
                 recipientsByRule.put("PATIENT_PHONE", List.of(patientPhoneRecipient));
+            }
+            NotificationResolvedRecipientDTO patientPushRecipient =
+                    buildPatientPushRecipient(patient, organizationDefinitionDTO);
+
+            if (patientPushRecipient != null) {
+                recipientsByRule.put("PATIENT_USER", List.of(patientPushRecipient));
             }
         }
 
@@ -474,6 +597,19 @@ public class NotificationHelper {
 
         if (patientPhoneRecipient != null) {
             recipientsByRule.put("PATIENT_PHONE", List.of(patientPhoneRecipient));
+        }
+
+        NotificationResolvedRecipientDTO patientPushRecipient =
+                buildPatientPushRecipient(
+                        patient,
+                        organizationDefinitionDTO
+                );
+
+        if (patientPushRecipient != null) {
+            recipientsByRule.put(
+                    "PATIENT_USER",
+                    List.of(patientPushRecipient)
+            );
         }
     }
 
@@ -691,13 +827,34 @@ public class NotificationHelper {
                 .toList();
     }
 
-    public NotificationResolvedRecipientDTO buildCreatedByUserRecipient(String createdByLogin, OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+    public NotificationResolvedRecipientDTO buildCreatedByUserRecipient(
+            String createdByLogin,
+            OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+
         if (createdByLogin == null || createdByLogin.isBlank()) {
             return null;
         }
 
-        UserDTO user = userClient.getUserByLogin(createdByLogin);
+        UserDTO user;
 
+        try {
+            user = userClient.getUserByLogin(createdByLogin);
+        } catch (Exception e) {
+            log.error(
+                    "[NOTIFICATION] Failed to resolve CREATED_BY_USER. login={}",
+                    createdByLogin,
+                    e
+            );
+            return null;
+        }
+
+        if (user == null) {
+            log.warn(
+                    "[NOTIFICATION] Skip CREATED_BY_USER because user is null. login={}",
+                    createdByLogin
+            );
+            return null;
+        }
 
         if (user.email() == null || user.email().isBlank()) {
             log.warn(
@@ -717,19 +874,44 @@ public class NotificationHelper {
                         "createdByLogin", createdByLogin,
                         "createdByEmail", user.email(),
                         "createdByUserId", user.id()
-
                 ))
-                .language(user.langKey() != null && !user.langKey().isBlank() ? user.langKey() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
+                .language(
+                        user.langKey() != null && !user.langKey().isBlank()
+                                ? user.langKey()
+                                : finalOrganizationDefinitionDTO != null
+                                ? finalOrganizationDefinitionDTO.defaultLanguageName()
+                                : "en"
+                )
                 .build();
     }
 
-    public NotificationResolvedRecipientDTO buildCreatedByUserPhoneRecipient(String createdByLogin, OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+    public NotificationResolvedRecipientDTO buildCreatedByUserPhoneRecipient(
+            String createdByLogin,
+            OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+
         if (createdByLogin == null || createdByLogin.isBlank()) {
             return null;
         }
 
-        UserDTO user = userClient.getUserByLogin(createdByLogin);
+        UserDTO user;
 
+        try {
+            user = userClient.getUserByLogin(createdByLogin);
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Failed to resolve CREATED_BY_USER_PHONE. login={}",
+                    createdByLogin
+            );
+            return null;
+        }
+
+        if (user == null) {
+            log.warn(
+                    "[NOTIFICATION] Skip CREATED_BY_USER_PHONE because user is null. login={}",
+                    createdByLogin
+            );
+            return null;
+        }
 
         if (user.phoneNumber() == null || user.phoneNumber().isBlank()) {
             log.warn(
@@ -750,16 +932,35 @@ public class NotificationHelper {
                         "createdByPhoneNumber", user.phoneNumber(),
                         "createdByUserId", user.id()
                 ))
-                .language(user.langKey() != null && !user.langKey().isBlank() ? user.langKey() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
+                .language(
+                        user.langKey() != null && !user.langKey().isBlank()
+                                ? user.langKey()
+                                : finalOrganizationDefinitionDTO != null
+                                ? finalOrganizationDefinitionDTO.defaultLanguageName()
+                                : "en"
+                )
                 .build();
     }
 
-    public NotificationResolvedRecipientDTO buildCurrentUserRecipient(String login, OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+    public NotificationResolvedRecipientDTO buildCurrentUserRecipient(
+            String login,
+            OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+
         if (login == null || login.isBlank()) {
             return null;
         }
 
-        UserDTO user = userClient.getUserByLogin(login);
+        UserDTO user;
+
+        try {
+            user = userClient.getUserByLogin(login);
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Failed to resolve CURRENT_USER. login={}",
+                    login
+            );
+            return null;
+        }
 
         if (user == null || user.id() == null || user.email() == null || user.email().isBlank()) {
             log.warn(
@@ -774,26 +975,49 @@ public class NotificationHelper {
                 .recipientId(user.id())
                 .recipientName(login)
                 .recipientEmail(user.email())
-                .toEmails(user.email() != null && !user.email().isBlank() ? List.of(user.email()) : List.of())
+                .toEmails(List.of(user.email()))
                 .recipientData(Map.of(
                         "login", login,
                         "userId", user.id(),
                         "email", user.email()
                 ))
-                .language(user.langKey() != null && !user.langKey().isBlank() ? user.langKey() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
+                .language(
+                        user.langKey() != null && !user.langKey().isBlank()
+                                ? user.langKey()
+                                : finalOrganizationDefinitionDTO != null
+                                ? finalOrganizationDefinitionDTO.defaultLanguageName()
+                                : "en"
+                )
                 .build();
     }
 
-    public NotificationResolvedRecipientDTO buildCurrentUserPhoneRecipient(String login, OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+    public NotificationResolvedRecipientDTO buildCurrentUserPhoneRecipient(
+            String login,
+            OrganizationDefinitionDTO finalOrganizationDefinitionDTO) {
+
         if (login == null || login.isBlank()) {
             return null;
         }
 
-        UserDTO user = userClient.getUserByLogin(login);
+        UserDTO user;
 
-        if (user == null || user.id() == null || user.phoneNumber() == null || user.phoneNumber().isBlank()) {
+        try {
+            user = userClient.getUserByLogin(login);
+        } catch (Exception e) {
             log.warn(
-                    "[NOTIFICATION] Skip CURRENT_USER_PHONE because phone number is missing. login={}",
+                    "[NOTIFICATION] Failed to resolve CURRENT_USER_PHONE. login={}",
+                    login
+            );
+            return null;
+        }
+
+        if (user == null
+                || user.id() == null
+                || user.phoneNumber() == null
+                || user.phoneNumber().isBlank()) {
+
+            log.warn(
+                    "[NOTIFICATION] Skip CURRENT_USER_PHONE because user id or phone number is missing. login={}",
                     login
             );
             return null;
@@ -810,7 +1034,65 @@ public class NotificationHelper {
                         "userId", user.id(),
                         "phoneNumber", user.phoneNumber()
                 ))
-                .language(user.langKey() != null && !user.langKey().isBlank() ? user.langKey() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
+                .language(
+                        user.langKey() != null && !user.langKey().isBlank()
+                                ? user.langKey()
+                                : finalOrganizationDefinitionDTO != null
+                                ? finalOrganizationDefinitionDTO.defaultLanguageName()
+                                : "en"
+                )
+                .build();
+    }
+    private NotificationResolvedRecipientDTO buildPatientPushRecipient(
+            Patient patient,
+            OrganizationDefinitionDTO finalOrganizationDefinitionDTO
+    ) {
+        if (patient == null || patient.getId() == null) {
+            return null;
+        }
+
+        List<String> deviceTokens;
+
+        try {
+            deviceTokens = notificationClient.getActiveDeviceTokens(
+                    "PATIENT",
+                    patient.getId()
+            );
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Failed to resolve patient push devices. patientId={}, error={}",
+                    patient.getId(),
+                    e.getMessage()
+            );
+            return null;
+        }
+
+        if (deviceTokens == null || deviceTokens.isEmpty()) {
+            log.debug(
+                    "[NOTIFICATION] No active push devices found for patientId={}",
+                    patient.getId()
+            );
+            return null;
+        }
+
+        return NotificationResolvedRecipientDTO.builder()
+                .recipientType("PATIENT")
+                .recipientId(patient.getId())
+                .recipientName(getPatientName(patient))
+                .deviceTokens(
+                        deviceTokens.stream()
+                                .filter(token -> token != null && !token.isBlank())
+                                .distinct()
+                                .toList()
+                )
+                .language(
+                        patient.getPreferredLanguage() != null
+                                && !patient.getPreferredLanguage().isBlank()
+                                ? patient.getPreferredLanguage()
+                                : finalOrganizationDefinitionDTO != null
+                                ? finalOrganizationDefinitionDTO.defaultLanguageName()
+                                : "en"
+                )
                 .build();
     }
 
@@ -829,7 +1111,7 @@ public class NotificationHelper {
                 .recipientName(getPatientName(patient))
                 .recipientEmail(patient.getEmail())
                 .toEmails(List.of(patient.getEmail()))
-                .language(patient.getNativeLanguage() != null && !patient.getNativeLanguage().isBlank() ? patient.getNativeLanguage() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
+                .language(patient.getPreferredLanguage() != null && !patient.getPreferredLanguage().isBlank() ? patient.getPreferredLanguage() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
                 .build();
     }
 
@@ -848,7 +1130,7 @@ public class NotificationHelper {
                 .recipientName(getPatientName(patient))
                 .recipientPhone(patient.getPrimaryMobileNumber())
                 .toPhone(patient.getPrimaryMobileNumber())
-                .language(patient.getNativeLanguage() != null && !patient.getNativeLanguage().isBlank() ? patient.getNativeLanguage() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
+                .language(patient.getPreferredLanguage() != null && !patient.getPreferredLanguage().isBlank() ? patient.getPreferredLanguage() : finalOrganizationDefinitionDTO != null ? finalOrganizationDefinitionDTO.defaultLanguageName() : "en")
                 .build();
     }
 
@@ -986,6 +1268,40 @@ public class NotificationHelper {
         }
 
         return result;
+    }
+
+    private boolean hasUserJwt() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null && authentication.getPrincipal() instanceof Jwt;
+    }
+
+    private void applyAuthenticatedLogo(Map<String, Object> data) {
+        try {
+            putLogo(data, systemConfigurationClient.getResolvedValue(SystemConfigKey.SYSTEM_LOGO));
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Could not resolve SYSTEM_LOGO. Continuing without logo. error={}",
+                    e.getMessage()
+            );
+        }
+    }
+
+    private void applyPublicLogo(Map<String, Object> data) {
+        try {
+            Map<String, String> configs = systemConfigurationClient.getPublicConfigurations();
+            putLogo(data, configs == null ? null : configs.get(SystemConfigKey.SYSTEM_LOGO.name()));
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Could not resolve SYSTEM_LOGO. Continuing without logo. error={}",
+                    e.getMessage()
+            );
+        }
+    }
+
+    private void putLogo(Map<String, Object> data, String logoUrl) {
+        if (data != null && logoUrl != null && !logoUrl.isBlank()) {
+            data.put("logo_url", logoUrl);
+        }
     }
 
     private Long getLoggedInFacility() {

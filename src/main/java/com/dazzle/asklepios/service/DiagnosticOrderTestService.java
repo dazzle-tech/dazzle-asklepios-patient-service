@@ -3,12 +3,19 @@ package com.dazzle.asklepios.service;
 import com.dazzle.asklepios.client.setup.dto.FacilityDTO;
 import com.dazzle.asklepios.domain.DiagnosticOrder;
 import com.dazzle.asklepios.domain.DiagnosticOrderTest;
+import com.dazzle.asklepios.domain.Facility;
+import com.dazzle.asklepios.domain.PatientServiceAndProduct;
 import com.dazzle.asklepios.domain.enumeration.DiagnosticOrderTestStatus;
 import com.dazzle.asklepios.domain.enumeration.DiagnosticStatus;
+import com.dazzle.asklepios.domain.enumeration.BillingItemTypes;
+import com.dazzle.asklepios.domain.enumeration.PaymentStatus;
 import com.dazzle.asklepios.domain.enumeration.TestType;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
+import com.dazzle.asklepios.domain.enumeration.billing.BillingEventType;
 import com.dazzle.asklepios.repository.DiagnosticOrderRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestTechnicianNoteRepository;
+import com.dazzle.asklepios.security.SecurityUtils;
 import com.dazzle.asklepios.service.dto.medicalsheets.diagnosticorders.DiagnosticOrderTestCreateDTO;
 import com.dazzle.asklepios.service.dto.medicalsheets.diagnosticorders.DiagnosticOrderTestUpdateDTO;
 import com.dazzle.asklepios.service.helper.DepartmentHelper;
@@ -16,6 +23,7 @@ import com.dazzle.asklepios.service.helper.DiagnosticTestHelper;
 import com.dazzle.asklepios.service.helper.FacilityHelper;
 import com.dazzle.asklepios.service.helper.ICDTreeHelper;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
+import com.dazzle.asklepios.web.rest.errors.NotFoundAlertException;
 import com.dazzle.asklepios.web.rest.vm.diagnosticorders.DiagnosticOrderTestResponseVM;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -23,8 +31,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.HashSet;
 import java.util.List;
@@ -43,7 +53,6 @@ import java.util.Set;
  */
 @Service
 @Transactional
-@RequiredArgsConstructor
 public class DiagnosticOrderTestService {
 
     /**
@@ -68,6 +77,44 @@ public class DiagnosticOrderTestService {
     private final ICDTreeHelper icdTreeHelper;
     private final FacilityHelper facilityHelper;
 
+    private final BillingRuleEvaluationService billingRuleEvaluationService;
+    private final DiagnosticOrderTestStatusService diagnosticOrderTestStatusService;
+    private final DiagnosticPreAuthorizationService diagnosticPreAuthorizationService;
+    private final EncounterReopenGuard encounterReopenGuard;
+
+    /**
+     * Creates the service with required dependencies.
+     *
+     * @param diagnosticOrderTestRepository repository used to persist and query DiagnosticOrderTest
+     * @param diagnosticOrderStatusService  service used to recompute aggregated lab/radiology statuses
+     */
+    public DiagnosticOrderTestService(
+            DiagnosticOrderTestRepository diagnosticOrderTestRepository,
+            DiagnosticOrderStatusService diagnosticOrderStatusService,
+            DiagnosticOrderTestTechnicianNoteRepository diagnosticOrderTestTechnicianNoteRepository,
+            DiagnosticOrderRepository diagnosticOrderRepository,
+            DiagnosticTestHelper diagnosticTestHelper,
+            DepartmentHelper departmentHelper,
+            ICDTreeHelper icdTreeHelper, FacilityHelper facilityHelper,
+            BillingRuleEvaluationService billingRuleEvaluationService,
+            @org.springframework.context.annotation.Lazy DiagnosticOrderTestStatusService diagnosticOrderTestStatusService,
+            DiagnosticPreAuthorizationService diagnosticPreAuthorizationService,
+            EncounterReopenGuard encounterReopenGuard
+    ) {
+        this.diagnosticOrderTestRepository = diagnosticOrderTestRepository;
+        this.diagnosticOrderStatusService = diagnosticOrderStatusService;
+
+        this.diagnosticOrderTestTechnicianNoteRepository = diagnosticOrderTestTechnicianNoteRepository;
+        this.diagnosticOrderRepository = diagnosticOrderRepository;
+        this.diagnosticTestHelper = diagnosticTestHelper;
+        this.departmentHelper = departmentHelper;
+        this.icdTreeHelper = icdTreeHelper;
+        this.facilityHelper = facilityHelper;
+        this.billingRuleEvaluationService = billingRuleEvaluationService;
+        this.diagnosticOrderTestStatusService = diagnosticOrderTestStatusService;
+        this.diagnosticPreAuthorizationService = diagnosticPreAuthorizationService;
+        this.encounterReopenGuard = encounterReopenGuard;
+    }
 
     /**
      * Creates and persists a new {@link DiagnosticOrderTest} from the provided DTO.
@@ -87,6 +134,7 @@ public class DiagnosticOrderTestService {
 
         // Build a new entity instance from DTO fields
         DiagnosticOrder order = getDiagnosticOrder(dto.orderId());
+        encounterReopenGuard.rejectIfOpenReopenSession(order.getEncounterId());
         diagnosticTestHelper.getDiagnosticTest(dto.testId());
         Long finalReceivedDepartmentId = null;
         if (dto.receivedDepartmentId() != null) {
@@ -99,6 +147,12 @@ public class DiagnosticOrderTestService {
         }
         if (dto.icdDiagnosisId() != null)
             icdTreeHelper.validateICDDiagnosisExists(dto.icdDiagnosisId());
+
+        billingRuleEvaluationService.requireConfiguredRule(
+                resolveDiagnosticBillingItemType(dto.orderType()),
+                dto.testId(),
+                BillingEventType.ITEM_ORDERED
+        );
 
         DiagnosticOrderTest orderTest = new DiagnosticOrderTest();
         orderTest.setOrderId(order.getId());
@@ -120,10 +174,23 @@ public class DiagnosticOrderTestService {
         orderTest.setIcdDiagnosisId(dto.icdDiagnosisId());
 
         // Persist the entity
-        DiagnosticOrderTest saved = diagnosticOrderTestRepository.save(orderTest);
+        DiagnosticOrderTest saved = diagnosticOrderTestRepository.saveAndFlush(orderTest);
 
         LOG.debug("[DiagnosticOrderTestService] CREATE - saved. id={} orderId={} testId={} status={} processingStatus={}",
                 saved.getId(), saved.getOrderId(), saved.getTestId(), saved.getStatus(), saved.getProcessingStatus());
+
+        // Create billing + submit pre-auth immediately when the test is added (not on accept).
+        PatientServiceAndProduct billed =
+                diagnosticOrderTestStatusService.onTestAddedToOrder(saved, dto.acceptUncoveredAsCash());
+        // Read the billing line again: billing may have held it for pre-approval.
+        diagnosticPreAuthorizationService.attachStatuses(List.of(saved));
+        saved.setCoveragePreApprovalPending(
+                saved.getPreAuthorizationStatus() == PreAuthorizationStatus.PENDING_APPROVAL
+                        || (billed != null
+                        && (billed.getPaymentStatus() == PaymentStatus.SKIPPED_PENDING_PRE_AUTH
+                        || billed.getPreAuthorizationStatus() == PreAuthorizationStatus.PENDING_APPROVAL))
+        );
+
         diagnosticOrderStatusService.recomputeLabRadStatuses(saved.getOrderId());
         LOG.debug("[DiagnosticOrderTestService] CREATE - recompute status done. orderId={}", saved.getOrderId());
 
@@ -145,6 +212,12 @@ public class DiagnosticOrderTestService {
      */
     public DiagnosticOrderTest update(DiagnosticOrderTest existing, DiagnosticOrderTestUpdateDTO dto) {
         LOG.debug("Request to update DiagnosticOrderTest id={} payload={}", existing.getId(), dto);
+        DiagnosticOrder persistedOrder = getDiagnosticOrder(existing.getOrderId());
+        encounterReopenGuard.rejectIfOpenReopenSession(persistedOrder.getEncounterId());
+        if (dto.orderId() != null && !dto.orderId().equals(existing.getOrderId())) {
+            DiagnosticOrder requestedOrder = getDiagnosticOrder(dto.orderId());
+            encounterReopenGuard.rejectIfOpenReopenSession(requestedOrder.getEncounterId());
+        }
         DiagnosticOrder order = getDiagnosticOrder(dto.orderId());
         diagnosticTestHelper.getDiagnosticTest(dto.testId());
         if (dto.receivedDepartmentId() != null)
@@ -159,6 +232,7 @@ public class DiagnosticOrderTestService {
         existing.setReason(dto.reason());
         existing.setNotes(dto.notes());
         existing.setIcdDiagnosisId(dto.icdDiagnosisId());
+        // printNumber is assigned once at submit (PrintNumberService) and never edited here.
 
 
         // Persist the updated entity
@@ -236,6 +310,7 @@ public class DiagnosticOrderTestService {
 
         Page<DiagnosticOrderTest> page =
                 diagnosticOrderTestRepository.findAll(spec, pageable);
+        diagnosticPreAuthorizationService.attachStatuses(page.getContent());
 
         List<Long> orderTestIds = page.getContent()
                 .stream()
@@ -248,12 +323,31 @@ public class DiagnosticOrderTestService {
                                 .findDistinctOrderTestIdsIn(orderTestIds)
                 );
 
+        List<Long> orderIds = page.getContent()
+                .stream()
+                .map(DiagnosticOrderTest::getOrderId)
+                .filter(id -> id != null)
+                .distinct()
+                .toList();
+
+        java.util.Map<Long, Long> encounterByOrderId = orderIds.isEmpty()
+                ? java.util.Map.of()
+                : diagnosticOrderRepository.findAllById(orderIds)
+                        .stream()
+                        .filter(order -> order.getEncounterId() != null)
+                        .collect(java.util.stream.Collectors.toMap(
+                                DiagnosticOrder::getId,
+                                DiagnosticOrder::getEncounterId,
+                                (left, right) -> left
+                        ));
+
         return page.map(orderTest -> {
 
             boolean hasNote = idsWithNotes.contains(orderTest.getId());
+            Long encounterId = encounterByOrderId.get(orderTest.getOrderId());
 
             return DiagnosticOrderTestResponseVM
-                    .ofEntityWithNote(orderTest, hasNote);
+                    .ofEntityWithNote(orderTest, hasNote, encounterId);
         });
     }
 
@@ -264,6 +358,14 @@ public class DiagnosticOrderTestService {
      */
     public void delete(Long id) {
         LOG.debug("[DiagnosticOrderTestService] DELETE - start. id={}", id);
+        DiagnosticOrderTest existing = diagnosticOrderTestRepository.findById(id)
+                .orElseThrow(() -> new BadRequestAlertException(
+                        "notfound",
+                        "diagnostic_order_tests",
+                        "DiagnosticOrderTest not found with id " + id
+                ));
+        DiagnosticOrder order = getDiagnosticOrder(existing.getOrderId());
+        encounterReopenGuard.rejectIfOpenReopenSession(order.getEncounterId());
         diagnosticOrderTestRepository.deleteById(id);
         LOG.debug("[DiagnosticOrderTestService] DELETE - done. id={}", id);
     }
@@ -278,4 +380,47 @@ public class DiagnosticOrderTestService {
                         "Order not found with id " + diagnosticOrderId
                 ));
     }
+
+    private BillingItemTypes resolveDiagnosticBillingItemType(
+            TestType orderType
+    ) {
+        if (orderType == TestType.RADIOLOGY) {
+            return BillingItemTypes.RADIOLOGY;
+        }
+
+        if (orderType == TestType.PATHOLOGY) {
+            return BillingItemTypes.PATHOLOGY;
+        }
+
+        return BillingItemTypes.LABORATORY;
+    }
+    void validateSettlementTestBeforeApprove(long orderTestId) {
+
+        Long facilityId = getFacility();
+        FacilityDTO facilityDTO = facilityHelper.getFacility(facilityId);
+
+        if (!Boolean.TRUE.equals(facilityDTO.approvingDiagnosticTestSettlePayment())) {
+            return;
+        }
+
+//        boolean paid = isDiagnosticOrderPaid(report.getOrderTestId()); // to do
+          boolean paid=true;
+        if (!paid) {
+            throw new BadRequestAlertException(
+                    "payment_required",
+                    "diagnostic_order_test",
+                    "Diagnostic test must be fully settled before approval"
+            );
+        }
+    }
+    private Long getFacility() {
+        return SecurityUtils.getCurrentUserFacility()
+                .orElseThrow(() ->
+                        new ResponseStatusException(
+                                HttpStatus.UNAUTHORIZED,
+                                "Missing mandatory claim 'tenant' in JWT."
+                        )
+                );
+    }
+
 }

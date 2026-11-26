@@ -1,16 +1,29 @@
 package com.dazzle.asklepios.service.dto.medicalsheets.urgentcaremedicationorders;
 
+import com.dazzle.asklepios.domain.enumeration.MedFrequency;
 import com.dazzle.asklepios.domain.enumeration.MedicationInstructionType;
+import com.dazzle.asklepios.domain.enumeration.Unit;
+import com.dazzle.asklepios.service.validation.ValidMedicationInstruction;
 import jakarta.validation.constraints.NotNull;
 
+@ValidMedicationInstruction
 public record UrgentCareMedicationOrderUpdateDTO(
-        @NotNull Long id,
-        @NotNull Long activeIngredientId,
-        @NotNull MedicationInstructionType instructionType,
+
+        @NotNull
+        Long id,
+
+        @NotNull
+        Long activeIngredientId,
+
+        @NotNull
+        MedicationInstructionType instructionType,
+
         String instructionText,
+
         Long dose,
         String doseUnit,
         String route,
-        String frequency
+
+        MedFrequency frequency
 ) {
 }

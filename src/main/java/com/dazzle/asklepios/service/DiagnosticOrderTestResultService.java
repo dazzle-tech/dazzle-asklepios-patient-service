@@ -1,15 +1,15 @@
 package com.dazzle.asklepios.service;
 
-import com.dazzle.asklepios.client.notification.NotificationClient;
 import com.dazzle.asklepios.client.notification.dto.NotificationResolvedRecipientDTO;
 import com.dazzle.asklepios.client.setup.DiagnosticTestProfileClient;
-import com.dazzle.asklepios.client.setup.UserClient;
 import com.dazzle.asklepios.client.setup.dto.DepartmentDTO;
 import com.dazzle.asklepios.client.setup.dto.NormalRangeMatchDTO;
 import com.dazzle.asklepios.domain.DiagnosticOrder;
 import com.dazzle.asklepios.domain.DiagnosticOrderTest;
 import com.dazzle.asklepios.domain.DiagnosticOrderTestReport;
 import com.dazzle.asklepios.domain.DiagnosticOrderTestResult;
+import com.dazzle.asklepios.domain.DiagnosticTest;
+import com.dazzle.asklepios.domain.DiagnosticTestProfile;
 import com.dazzle.asklepios.domain.LabResultLog;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.enumeration.DiagnosticStatus;
@@ -19,11 +19,14 @@ import com.dazzle.asklepios.domain.enumeration.TestResultType;
 import com.dazzle.asklepios.domain.enumeration.TestType;
 import com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker;
 import com.dazzle.asklepios.domain.enumeration.notification.NotificationCode;
+import com.dazzle.asklepios.repository.ApLovValueRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestReportRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestResultRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestResultTechnicianNoteRepository;
+import com.dazzle.asklepios.repository.DiagnosticTestProfileRepository;
+import com.dazzle.asklepios.repository.DiagnosticTestRepository;
 import com.dazzle.asklepios.repository.LabResultLogRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.security.SecurityUtils;
@@ -32,9 +35,10 @@ import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.Di
 import com.dazzle.asklepios.service.dto.laboratory.diagnosticordertestsresult.DiagnosticOrderTestResultUpdateDTO;
 import com.dazzle.asklepios.service.helper.DepartmentHelper;
 import com.dazzle.asklepios.service.helper.NotificationHelper;
-import com.dazzle.asklepios.service.helper.UserDepartmentHelper;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import com.dazzle.asklepios.web.rest.vm.laboratory.DiagnosticOrderTestResultResponseVM;
+import com.dazzle.asklepios.web.rest.vm.laboratory.DiagnosticOrderTestResultResultsVM;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,11 +48,16 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -67,16 +76,117 @@ public class DiagnosticOrderTestResultService {
     private final NormalRangeMatcherService normalRangeMatcherService;
     private final DiagnosticOrderTestResultTechnicianNoteRepository diagnosticOrderTestResultTechnicianNoteRepository;
     private final DiagnosticTestProfileClient diagnosticTestProfileClient;
-    private final NotificationClient notificationClient;
     private final DiagnosticOrderTestRepository diagnosticOrderTestRepository;
     private final DiagnosticOrderRepository diagnosticOrderRepository;
-    private final UserDepartmentHelper userDepartmentHelper;
     private final PatientRepository patientRepository;
     private final DiagnosticOrderTestReportRepository diagnosticOrderTestReportRepository;
     private final DepartmentHelper departmentHelper;
-    private final UserClient userClient;
     private final NotificationHelper notificationHelper;
+    private final DiagnosticOrderTestService diagnosticOrderTestService;
+    private final DiagnosticTestRepository diagnosticTestRepository;
+    private final DiagnosticTestProfileRepository diagnosticTestProfileRepository;
+    private final ApLovValueRepository apLovValueRepository;
 
+    private void validateResultValue(
+            Long profileTestId,
+            BigDecimal resultValueNumber,
+            String resultValueText
+    ) {
+        TestResultType resultType = resolveResultTypeByProfileTestId(profileTestId);
+
+        switch (resultType) {
+
+            case NUMBER -> {
+
+                if (resultValueNumber == null) {
+
+                    throw new BadRequestAlertException(
+                            "number_result_required",
+                            "diagnostic_order_tests_result",
+                            "Result value number is required"
+                    );
+                }
+            }
+
+            case LOV -> {
+
+                if (resultValueText == null
+                        || resultValueText.isBlank()) {
+
+                    throw new BadRequestAlertException(
+                            "lov_result_required",
+                            "diagnostic_order_tests_result",
+                            "Result LOV value is required"
+                    );
+                }
+            }
+
+            case TEXT -> {
+
+                if (resultValueText == null
+                        || resultValueText.isBlank()) {
+
+                    throw new BadRequestAlertException(
+                            "text_result_required",
+                            "diagnostic_order_tests_result",
+                            "Result text value is required"
+                    );
+                }
+            }
+        }
+    }
+
+    private TestResultType resolveResultTypeByProfileTestId(Long profileTestId) {
+
+        try {
+            return diagnosticTestProfileClient
+                    .getResultTypeByProfileTestIdInternal(
+                            profileTestId
+                    );
+
+        } catch (Exception e) {
+
+            throw new BadRequestAlertException(
+                    "setup_service_error",
+                    "diagnostic_order_tests_result",
+                    "Failed to fetch result type for profileTestId "
+                            + profileTestId
+            );
+        }
+    }
+
+    private TestResultType resolveEffectiveResultType(DiagnosticOrderTestResult result) {
+        if (result == null) {
+            throw new BadRequestAlertException(
+                    "notfound",
+                    "diagnostic_order_tests_result",
+                    "DiagnosticOrderTestResult not found"
+            );
+        }
+        if (result.getResultTypeAtEntry() != null) {
+            return result.getResultTypeAtEntry();
+        }
+        return resolveResultTypeByProfileTestId(result.getProfileTestId());
+    }
+
+    private TestResultType resolveEffectiveResultTypeForView(DiagnosticOrderTestResult result) {
+        if (result == null) {
+            return null;
+        }
+        if (result.getResultTypeAtEntry() != null) {
+            return result.getResultTypeAtEntry();
+        }
+        try {
+            return resolveResultTypeByProfileTestId(result.getProfileTestId());
+        } catch (Exception ex) {
+            LOG.warn(
+                    "ResultType fetch failed for profileTestId={}",
+                    result.getProfileTestId(),
+                    ex
+            );
+            return null;
+        }
+    }
 
     /**
      * Creates and persists a new {@link DiagnosticOrderTestResult}.
@@ -92,9 +202,14 @@ public class DiagnosticOrderTestResultService {
      * @param testResultCreateDTO create payload
      * @return persisted {@link DiagnosticOrderTestResult}
      */
+
     public DiagnosticOrderTestResult create(DiagnosticOrderTestResultCreateDTO testResultCreateDTO) {
         LOG.debug("[DiagnosticOrderTestResultService] CREATE - start. payload={}", testResultCreateDTO);
-
+        validateResultValue(
+                testResultCreateDTO.profileTestId(),
+                testResultCreateDTO.resultValueNumber(),
+                testResultCreateDTO.resultValueText()
+        );
         DiagnosticOrderTestResult result = new DiagnosticOrderTestResult();
         result.setOrderTestId(testResultCreateDTO.orderTestId());
         result.setProfileTestId(testResultCreateDTO.profileTestId());
@@ -103,6 +218,7 @@ public class DiagnosticOrderTestResultService {
         result.setMarker(testResultCreateDTO.marker());
         result.setNormalRangeValue(testResultCreateDTO.normalRangeValue());
         result.setProcessingStatus(DiagnosticStatus.RESULT_READY);
+        result.setResultTypeAtEntry(resolveResultTypeByProfileTestId(testResultCreateDTO.profileTestId()));
 
         DiagnosticOrderTestResult saved = diagnosticOrderTestResultRepository.save(result);
 
@@ -112,6 +228,51 @@ public class DiagnosticOrderTestResultService {
                 saved.getId(), saved.getOrderTestId(), saved.getProfileTestId(), saved.getProcessingStatus());
 
         return saved;
+    }
+
+    @Transactional
+    public void createBulk(
+            List<DiagnosticOrderTestResultCreateDTO> dtos
+    ) {
+
+        LOG.debug(
+                "[DiagnosticOrderTestResultService] BULK CREATE - count={}",
+                dtos.size()
+        );
+
+        List<Long> affectedOrderTests = new ArrayList<>();
+
+        for (DiagnosticOrderTestResultCreateDTO dto : dtos) {
+
+            validateResultValue(
+                    dto.profileTestId(),
+                    dto.resultValueNumber(),
+                    dto.resultValueText()
+            );
+
+            DiagnosticOrderTestResult result =
+                    new DiagnosticOrderTestResult();
+
+            result.setOrderTestId(dto.orderTestId());
+            result.setProfileTestId(dto.profileTestId());
+            result.setResultValueNumber(dto.resultValueNumber());
+            result.setResultValueText(dto.resultValueText());
+            result.setMarker(dto.marker());
+            result.setNormalRangeValue(dto.normalRangeValue());
+            result.setProcessingStatus(DiagnosticStatus.RESULT_READY);
+            result.setResultTypeAtEntry(resolveResultTypeByProfileTestId(dto.profileTestId()));
+
+            diagnosticOrderTestResultRepository.save(result);
+
+            affectedOrderTests.add(dto.orderTestId());
+        }
+
+        affectedOrderTests.stream()
+                .distinct()
+                .forEach(
+                        orderTestResultStatusService
+                                ::recomputeTestProcessingStatusFromResults
+                );
     }
 
     public DiagnosticOrderTestResult updateWithValidation(
@@ -125,15 +286,37 @@ public class DiagnosticOrderTestResultService {
                         "diagnostic_order_tests_result",
                         "DiagnosticOrderTestResult not found with id " + id
                 ));
-
+        validateResultValue(
+                testResultUpdateDTO.profileTestId(),
+                testResultUpdateDTO.resultValueNumber(),
+                testResultUpdateDTO.resultValueText()
+        );
         testResult.setOrderTestId(testResultUpdateDTO.orderTestId());
         testResult.setProfileTestId(testResultUpdateDTO.profileTestId());
         testResult.setResultValueNumber(testResultUpdateDTO.resultValueNumber());
         testResult.setResultValueText(testResultUpdateDTO.resultValueText());
         testResult.setMarker(testResultUpdateDTO.marker());
         testResult.setNormalRangeValue(testResultUpdateDTO.normalRangeValue());
+        testResult.setResultTypeAtEntry(resolveResultTypeByProfileTestId(testResultUpdateDTO.profileTestId()));
 
         return diagnosticOrderTestResultRepository.save(testResult);
+    }
+
+    public DiagnosticOrderTestResult toggleReview(Long resultId, String username) {
+        DiagnosticOrderTestResult saved = orderTestResultStatusService.toggleReview(resultId, username);
+        if (saved.getReviewDate() != null) {
+            notificationForLaboratoryResultReviewed(saved);
+        }
+        return saved;
+    }
+
+    public void bulkToggleReview(List<Long> resultIds, String username) {
+        if (resultIds == null || resultIds.isEmpty()) {
+            return;
+        }
+        for (Long resultId : resultIds) {
+            toggleReview(resultId, username);
+        }
     }
 
     /**
@@ -148,22 +331,15 @@ public class DiagnosticOrderTestResultService {
                         "diagnostic_order_tests_result",
                         "DiagnosticOrderTestResult not found with id " + resultId
                 ));
-
+        diagnosticOrderTestService.validateSettlementTestBeforeApprove(
+                result.getOrderTestId()
+        );
         Long patientId = resolvePatientId(result.getOrderTestId());
 
         TestResultMarker viewMarker = result.getMarker();
         String viewNormalRange = result.getNormalRangeValue();
 
-        TestResultType resultType;
-        try {
-            resultType = diagnosticTestProfileClient.getResultTypeByProfileTestIdInternal(result.getProfileTestId());
-        } catch (Exception e) {
-            throw new BadRequestAlertException(
-                    "setup_service_error",
-                    "diagnostic_order_tests_result",
-                    "Failed to fetch result type for profileTestId " + result.getProfileTestId()
-            );
-        }
+        TestResultType resultType = resolveEffectiveResultType(result);
 
         if (patientId != null) {
             NormalRangeMatchDTO bestNormalRange =
@@ -176,7 +352,7 @@ public class DiagnosticOrderTestResultService {
                     bestNormalRange
             );
 
-            viewNormalRange = buildViewNormalRange(bestNormalRange);
+            viewNormalRange = buildViewNormalRange(bestNormalRange, resultType);
         }
 
         DiagnosticOrderTestResult approvedResult =
@@ -228,6 +404,15 @@ public class DiagnosticOrderTestResultService {
         Page<DiagnosticOrderTestResult> page =
                 diagnosticOrderTestResultRepository.findAll(spec, pageable);
 
+        Map<Long, DiagnosticOrderTest> orderTestsById = loadOrderTests(page.getContent());
+        Map<Long, String> testNamesById = loadTestNames(orderTestsById);
+        Map<Long, String> profileNamesById = loadProfileNames(page.getContent());
+        Map<Long, TestResultType> resultTypesById = resolveResultTypesForView(page.getContent());
+        Map<String, String> lovDisplayByKey = loadResultValueTextDisplayValues(
+                page.getContent(),
+                resultTypesById
+        );
+
         return page.map(result -> {
 
             Long patientId =
@@ -236,17 +421,7 @@ public class DiagnosticOrderTestResultService {
             TestResultMarker viewMarker = TestResultMarker.UNKNOWN;
             String viewNormalRange = " ";
 
-            TestResultType resultType = null;
-
-            try {
-                resultType = diagnosticTestProfileClient
-                        .getResultTypeByProfileTestIdInternal(
-                                result.getProfileTestId()
-                        );
-            } catch (Exception ignored) {
-                LOG.warn("ResultType fetch failed for profileTestId={}",
-                        result.getProfileTestId());
-            }
+            TestResultType resultType = resultTypesById.get(result.getId());
 
             if (patientId != null && resultType != null) {
 
@@ -263,15 +438,332 @@ public class DiagnosticOrderTestResultService {
                         best
                 );
 
-                viewNormalRange = buildViewNormalRange(best);
+                viewNormalRange = buildViewNormalRange(best, resultType);
             }
             boolean hasNote =
                     diagnosticOrderTestResultTechnicianNoteRepository.existsByResultId(
                             result.getId()
                     );
 
+            DiagnosticOrderTest orderTest = orderTestsById.get(result.getOrderTestId());
+            String testName = orderTest == null || orderTest.getTestId() == null
+                    ? null
+                    : blankToNull(testNamesById.get(orderTest.getTestId()));
+            String profileName = result.getProfileTestId() == null
+                    ? null
+                    : blankToNull(profileNamesById.get(result.getProfileTestId()));
+
             return DiagnosticOrderTestResultResponseVM
-                    .ofEntityWithViewNote(result, viewMarker, viewNormalRange, hasNote);
+                    .ofEntityWithViewNote(
+                            result,
+                            viewMarker,
+                            viewNormalRange,
+                            hasNote,
+                            testName,
+                            profileName,
+                            orderTest,
+                            resultValueTextDisplayValue(result, resultType, lovDisplayByKey)
+                    );
+        });
+    }
+
+    private Map<Long, TestResultType> resolveResultTypesForView(List<DiagnosticOrderTestResult> results) {
+        Map<Long, TestResultType> resultTypesById = new LinkedHashMap<>();
+        for (DiagnosticOrderTestResult result : results) {
+            if (result.getId() == null) {
+                continue;
+            }
+            resultTypesById.put(result.getId(), resolveEffectiveResultTypeForView(result));
+        }
+        return resultTypesById;
+    }
+
+    private Map<String, String> loadResultValueTextDisplayValues(
+            List<DiagnosticOrderTestResult> results,
+            Map<Long, TestResultType> resultTypesById
+    ) {
+        List<String> keys = results.stream()
+                .filter(result -> resultTypesById.get(result.getId()) == TestResultType.LOV)
+                .map(DiagnosticOrderTestResult::getResultValueText)
+                .filter(value -> value != null && !value.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (keys.isEmpty()) {
+            return Map.of();
+        }
+
+        return apLovValueRepository.findByKeyIn(keys).stream()
+                .filter(value -> value.getKey() != null
+                        && value.getLovDisplayVale() != null
+                        && !value.getLovDisplayVale().isBlank())
+                .collect(Collectors.toMap(
+                        value -> value.getKey().trim(),
+                        value -> value.getLovDisplayVale().trim(),
+                        (left, right) -> left
+                ));
+    }
+
+    private String resultValueTextDisplayValue(
+            DiagnosticOrderTestResult result,
+            TestResultType resultType,
+            Map<String, String> lovDisplayByKey
+    ) {
+        if (resultType != TestResultType.LOV
+                || result.getResultValueText() == null
+                || result.getResultValueText().isBlank()) {
+            return null;
+        }
+        return lovDisplayByKey.get(result.getResultValueText().trim());
+    }
+
+    private Map<Long, DiagnosticOrderTest> loadOrderTests(List<DiagnosticOrderTestResult> results) {
+        Set<Long> orderTestIds = results.stream()
+                .map(DiagnosticOrderTestResult::getOrderTestId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (orderTestIds.isEmpty()) {
+            return Map.of();
+        }
+
+        return diagnosticOrderTestRepository.findAllById(orderTestIds).stream()
+                .filter(orderTest -> orderTest.getId() != null)
+                .collect(Collectors.toMap(
+                        DiagnosticOrderTest::getId,
+                        Function.identity(),
+                        (left, right) -> left
+                ));
+    }
+
+    private Map<Long, String> loadTestNames(Map<Long, DiagnosticOrderTest> orderTestsById) {
+        Set<Long> testIds = orderTestsById.values().stream()
+                .map(DiagnosticOrderTest::getTestId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (testIds.isEmpty()) {
+            return Map.of();
+        }
+
+        return diagnosticTestRepository.findAllById(testIds).stream()
+                .filter(test -> test.getId() != null)
+                .collect(Collectors.toMap(
+                        DiagnosticTest::getId,
+                        test -> test.getName() == null ? "" : test.getName(),
+                        (left, right) -> left
+                ));
+    }
+
+    private Map<Long, String> loadProfileNames(List<DiagnosticOrderTestResult> results) {
+        Set<Long> profileIds = results.stream()
+                .map(DiagnosticOrderTestResult::getProfileTestId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (profileIds.isEmpty()) {
+            return Map.of();
+        }
+
+        return diagnosticTestProfileRepository.findAllById(profileIds).stream()
+                .filter(profile -> profile.getId() != null)
+                .collect(Collectors.toMap(
+                        DiagnosticTestProfile::getId,
+                        profile -> profile.getName() == null ? "" : profile.getName(),
+                        (left, right) -> left
+                ));
+    }
+
+    private String blankToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> resultFilterIds(
+            Specification<DiagnosticOrderTestResult> specification
+    ) {
+
+        return diagnosticOrderTestResultRepository
+                .findAll(specification)
+                .stream()
+                .map(DiagnosticOrderTestResult::getId)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Page<DiagnosticOrderTestResultResultsVM> resultsPage(
+            Specification<DiagnosticOrderTestResult> spec,
+            Pageable pageable
+    ) {
+
+        Page<DiagnosticOrderTestResult> page =
+                diagnosticOrderTestResultRepository.findAll(spec, pageable);
+
+        return page.map(result -> {
+
+            // =====================================================
+            // ORDER TEST
+            // =====================================================
+
+            DiagnosticOrderTest orderTest =
+                    diagnosticOrderTestRepository
+                            .findById(result.getOrderTestId())
+                            .orElse(null);
+
+            if (orderTest == null) {
+                return new DiagnosticOrderTestResultResultsVM(
+                        result.getId(),
+                        result.getOrderTestId(),
+                        null,
+                        result.getProfileTestId(),
+
+                        result.getResultValueNumber(),
+                        result.getResultValueText(),
+
+                        result.getMarker(),
+                        result.getMarker(),
+                        result.getNormalRangeValue(),
+
+                        result.getCreatedDate(),
+
+                        null,
+                        null,
+
+                        result.getCreatedBy(),
+                        result.getCreatedDate(),
+
+                        null,
+
+                        diagnosticOrderTestResultTechnicianNoteRepository
+                                .existsByResultId(result.getId()),
+
+                        false
+                );
+            }
+
+            // =====================================================
+            // ORDER
+            // =====================================================
+
+            DiagnosticOrder order =
+                    diagnosticOrderRepository
+                            .findById(orderTest.getOrderId())
+                            .orElse(null);
+
+            // =====================================================
+            // PATIENT
+            // =====================================================
+
+            Patient patient = null;
+
+            if (order != null && order.getPatientId() != null) {
+                patient = patientRepository
+                        .findById(order.getPatientId())
+                        .orElse(null);
+            }
+
+            String patientName = null;
+            String mrn = null;
+
+            if (patient != null) {
+
+                patientName = String.join(
+                        " ",
+                        patient.getFirstName() != null
+                                ? patient.getFirstName()
+                                : "",
+                        patient.getSecondName() != null
+                                ? patient.getSecondName()
+                                : "",
+                        patient.getThirdName() != null
+                                ? patient.getThirdName()
+                                : "",
+                        patient.getLastName() != null
+                                ? patient.getLastName()
+                                : ""
+                ).trim();
+
+                mrn = patient.getMedicalRecordNumber();
+            }
+
+            // =====================================================
+            // VIEW MARKER / NORMAL RANGE
+            // =====================================================
+
+            TestResultMarker viewMarker = result.getMarker();
+            String viewNormalRange = result.getNormalRangeValue();
+
+            TestResultType resultType =
+                    resolveEffectiveResultTypeForView(result);
+
+            if (patient != null && resultType != null) {
+
+                NormalRangeMatchDTO best =
+                        normalRangeMatcherService.findBestNormalRange(
+                                result.getProfileTestId(),
+                                patient.getId()
+                        );
+
+                viewMarker =
+                        NormalRangeMatcherService.calculateMarker(
+                                resultType,
+                                result.getResultValueNumber(),
+                                result.getResultValueText(),
+                                best
+                        );
+
+                viewNormalRange =
+                        buildViewNormalRange(best, resultType);
+            }
+
+            // =====================================================
+            // NOTE
+            // =====================================================
+
+            boolean hasNote =
+                    diagnosticOrderTestResultTechnicianNoteRepository
+                            .existsByResultId(result.getId());
+
+            // =====================================================
+            // RESULTS PAGE VM
+            // =====================================================
+
+            return new DiagnosticOrderTestResultResultsVM(
+
+                    result.getId(),
+                    result.getOrderTestId(),
+
+                    orderTest.getTestId(),
+                    result.getProfileTestId(),
+
+                    result.getResultValueNumber(),
+                    result.getResultValueText(),
+
+                    result.getMarker(),
+                    viewMarker,
+                    viewNormalRange,
+
+                    result.getCreatedDate(),
+
+                    patientName,
+                    mrn,
+
+                    order != null
+                            ? order.getCreatedBy()
+                            : result.getCreatedBy(),
+
+                    order != null
+                            ? order.getCreatedDate()
+                            : result.getCreatedDate(),
+
+                    order != null
+                            ? order.getEncounterId()
+                            : null,
+
+                    hasNote,
+
+                    isRadiologyTest(orderTest)
+            );
         });
     }
 
@@ -284,46 +776,48 @@ public class DiagnosticOrderTestResultService {
                 .orElse(null);
     }
 
-    private String buildViewNormalRange(NormalRangeMatchDTO bestNormalRangeMatch) {
-        if (bestNormalRangeMatch == null) {
+    private String buildViewNormalRange(
+            NormalRangeMatchDTO bestNormalRangeMatch,
+            TestResultType resultType
+    ) {
+        if (bestNormalRangeMatch == null || resultType == null) {
             return " ";
         }
 
-        if (bestNormalRangeMatch.resultText() != null && !bestNormalRangeMatch.resultText().isBlank()) {
-            return bestNormalRangeMatch.resultText();
-        }
+        return switch (resultType) {
+            case TEXT -> bestNormalRangeMatch.resultText() != null
+                    && !bestNormalRangeMatch.resultText().isBlank()
+                    ? bestNormalRangeMatch.resultText()
+                    : " ";
+            case LOV -> bestNormalRangeMatch.lovKeys() != null
+                    && !bestNormalRangeMatch.lovKeys().isEmpty()
+                    ? String.join(", ", bestNormalRangeMatch.lovKeys())
+                    : " ";
+            case NUMBER -> {
+                Double from = bestNormalRangeMatch.rangeFrom();
+                Double to = bestNormalRangeMatch.rangeTo();
 
-        if (bestNormalRangeMatch.resultLov() != null && !bestNormalRangeMatch.resultLov().isBlank()) {
-            return bestNormalRangeMatch.resultLov();
-        }
-
-        if (bestNormalRangeMatch.lovKeys() != null && !bestNormalRangeMatch.lovKeys().isEmpty()) {
-            return String.join(", ", bestNormalRangeMatch.lovKeys());
-        }
-
-        Double from = bestNormalRangeMatch.rangeFrom();
-        Double to = bestNormalRangeMatch.rangeTo();
-
-        NormalRangeType normalRangeType = bestNormalRangeMatch.normalRangeType();
-        if (normalRangeType == null) {
-            normalRangeType = NormalRangeType.RANGE;
-        }
-
-        return switch (normalRangeType) {
-            case RANGE -> {
-                if (from != null && to != null) {
-                    yield from + " - " + to;
+                NormalRangeType normalRangeType = bestNormalRangeMatch.normalRangeType();
+                if (normalRangeType == null) {
+                    normalRangeType = NormalRangeType.RANGE;
                 }
-                if (from != null) {
-                    yield ">= " + from;
-                }
-                if (to != null) {
-                    yield "<= " + to;
-                }
-                yield " ";
+                yield switch (normalRangeType) {
+                    case RANGE -> {
+                        if (from != null && to != null) {
+                            yield from + " - " + to;
+                        }
+                        if (from != null) {
+                            yield ">= " + from;
+                        }
+                        if (to != null) {
+                            yield "<= " + to;
+                        }
+                        yield " ";
+                    }
+                    case LESS_THAN -> to != null ? "< " + to : " ";
+                    case MORE_THAN -> from != null ? "> " + from : " ";
+                };
             }
-            case LESS_THAN -> to != null ? "< " + to : " ";
-            case MORE_THAN -> from != null ? "> " + from : " ";
         };
     }
 
@@ -371,6 +865,100 @@ public class DiagnosticOrderTestResultService {
             TestResultMarker.CRITICAL_UPPER,
             TestResultMarker.CRITICAL_LOWER
     );
+
+    private void notificationForLaboratoryResultReviewed(DiagnosticOrderTestResult result) {
+        if (result == null || result.getOrderTestId() == null) {
+            return;
+        }
+
+        DiagnosticOrderTest orderTest = diagnosticOrderTestRepository.findById(result.getOrderTestId())
+                .orElse(null);
+
+        if (orderTest == null || orderTest.getOrderId() == null) {
+            LOG.warn(
+                    "Skip laboratory result reviewed notification because order test/order is missing. resultId={}, orderTestId={}",
+                    result.getId(),
+                    result.getOrderTestId()
+            );
+            return;
+        }
+
+        if (!isLaboratoryTest(orderTest)) {
+            return;
+        }
+
+        DiagnosticOrder order = diagnosticOrderRepository.findById(orderTest.getOrderId())
+                .orElse(null);
+
+        if (order == null) {
+            LOG.warn(
+                    "Skip laboratory result reviewed notification because order is missing. resultId={}, orderId={}",
+                    result.getId(),
+                    orderTest.getOrderId()
+            );
+            return;
+        }
+
+        Long departmentId = resolveDepartmentId(order, orderTest);
+        if (departmentId == null) {
+            LOG.warn(
+                    "Skip laboratory result reviewed notification because department is missing. resultId={}, orderTestId={}, orderId={}",
+                    result.getId(),
+                    orderTest.getId(),
+                    order.getId()
+            );
+            return;
+        }
+
+        DepartmentDTO department = departmentHelper.getDepartment(departmentId);
+        String login = SecurityUtils.getCurrentUserLogin().orElse(null);
+        Patient patient = resolvePatient(order.getPatientId()).orElse(null);
+
+        Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule =
+                notificationHelper.resolveRecipients(departmentId, login, result.getCreatedBy(), patient, null, false);
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("result_id", result.getId());
+        data.put("order_test_id", orderTest.getId());
+        data.put("order_id", order.getId());
+        data.put("patient_id", order.getPatientId());
+        data.put("patient_name", notificationHelper.getPatientName(patient));
+        data.put("encounter_id", order.getEncounter() != null ? order.getEncounter().getId() : "");
+        data.put("department_id", departmentId);
+        data.put("department_name", department != null ? department.name() : "");
+        data.put("test_id", orderTest.getTestId());
+        data.put("test_type", orderTest.getOrderType() != null ? orderTest.getOrderType().toString() : "");
+        data.put("marker", result.getMarker() != null ? result.getMarker().toString() : "");
+        data.put("normal_range", result.getNormalRangeValue() != null ? result.getNormalRangeValue() : "");
+        data.put("result_value_number", result.getResultValueNumber() != null ? result.getResultValueNumber() : "");
+        data.put("result_value_text", result.getResultValueText() != null ? result.getResultValueText() : "");
+        data.put("reviewed_by", result.getReviewBy() != null ? result.getReviewBy() : "");
+        data.put("reviewed_date", result.getReviewDate() != null ? result.getReviewDate().toString() : "");
+
+        try {
+            LOG.debug(
+                    "Creating laboratory result reviewed notification. resultId={}, departmentId={}, recipientsByRule={}",
+                    result.getId(),
+                    departmentId,
+                    recipientsByRule
+            );
+
+            notificationHelper.sendNotification(
+                    null,
+                    NotificationCode.LABORATORY_RESULT_REVIEWED,
+                    recipientsByRule,
+                    data,
+                    "DIAGNOSTIC_ORDER_TEST_RESULT",
+                    result.getId()
+            );
+        } catch (Exception e) {
+            LOG.warn(
+                    "Failed to create laboratory result reviewed notification. resultId={}, error={}",
+                    result.getId(),
+                    e.getMessage()
+            );
+        }
+    }
 
     private void notificationForResultReady(DiagnosticOrderTestResult result, TestResultMarker calculatedMarker) {
         if (result == null || result.getOrderTestId() == null) {
@@ -432,7 +1020,7 @@ public class DiagnosticOrderTestResultService {
         }
         String login = SecurityUtils.getCurrentUserLogin().orElse(null);
 
-        Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule = notificationHelper.resolveRecipients(departmentId, login, result.getCreatedBy(), resolvePatient(order.getPatientId()).orElse(null), null,false);
+        Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule = notificationHelper.resolveRecipients(departmentId, login, result.getCreatedBy(), resolvePatient(order.getPatientId()).orElse(null), null, false);
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("result_id", result.getId());
@@ -515,7 +1103,7 @@ public class DiagnosticOrderTestResultService {
             );
             return;
         }
-        if(!isCriticalMarker(calculatedMarker)) {
+        if (!isCriticalMarker(calculatedMarker)) {
             LOG.debug(
                     "Skip diagnostic result notification because it is not critical marker. resultId={}, orderId={}, marker={}",
                     result.getId(),
@@ -540,7 +1128,7 @@ public class DiagnosticOrderTestResultService {
         }
         String login = SecurityUtils.getCurrentUserLogin().orElse(null);
 
-        Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule = notificationHelper.resolveRecipients(departmentId, login, result.getCreatedBy(), resolvePatient(order.getPatientId()).orElse(null), null,false);
+        Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule = notificationHelper.resolveRecipients(departmentId, login, result.getCreatedBy(), resolvePatient(order.getPatientId()).orElse(null), null, false);
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("result_id", result.getId());
@@ -645,4 +1233,392 @@ public class DiagnosticOrderTestResultService {
         }
         return Severity.SEVERE == report.getSeverity() || Severity.CRITICAL == report.getSeverity();
     }
+
+    public Specification<DiagnosticOrderTestResult> buildResultSpecification(
+            List<Long> orderIdInFilter,
+            Long orderTestIdFilter,
+            Long profileTestIdFilter,
+            List<TestResultMarker> markerInFilter,
+            List<TestResultMarker> excludeMarkerInFilter,
+            DiagnosticStatus processingStatusFilter,
+            String approvedByFilter,
+            String rejectedByFilter,
+            String reviewByFilter,
+            Instant approvedDateFromFilter,
+            Instant approvedDateToFilter,
+            Instant rejectedDateFromFilter,
+            Instant rejectedDateToFilter,
+            Instant reviewDateFromFilter,
+            Instant reviewDateToFilter,
+            Boolean reviewed,
+            List<Long> fromDepartmentIn,
+            String patientName,
+            String mrn,
+            List<Long> patientIdIn,
+            String orderNumber,
+            String encounterNumber
+    ) {
+
+        return (testResultRoot, criteriaQuery, criteriaBuilder) -> {
+
+            List<Predicate> predicates = new ArrayList<>();
+
+            boolean needOrderIdFilter =
+                    orderIdInFilter != null && !orderIdInFilter.isEmpty();
+
+            boolean needOrderFilter =
+                    fromDepartmentIn != null && !fromDepartmentIn.isEmpty();
+
+            boolean needOrderNumberFilter =
+                    orderNumber != null;
+
+            boolean needEncounterNumberFilter =
+                    encounterNumber != null && !encounterNumber.isBlank();
+
+            boolean needPatientIdFilter =
+                    patientIdIn != null && !patientIdIn.isEmpty();
+
+            boolean needPatientFilter =
+                    (patientName != null && !patientName.isBlank()) ||
+                            (mrn != null && !mrn.isBlank());
+
+            boolean needSubquery =
+                    needOrderIdFilter ||
+                            needOrderFilter ||
+                            needOrderNumberFilter ||
+                            needEncounterNumberFilter ||
+                            needPatientIdFilter ||
+                            needPatientFilter;
+
+            if (needSubquery) {
+
+                var subQuery = criteriaQuery.subquery(Long.class);
+
+                var testRoot = subQuery.from(DiagnosticOrderTest.class);
+                var orderRoot = subQuery.from(DiagnosticOrder.class);
+
+                List<Predicate> subPredicates = new ArrayList<>();
+
+                subPredicates.add(criteriaBuilder.equal(
+                        testRoot.get("id"),
+                        testResultRoot.get("orderTestId")
+                ));
+
+                subPredicates.add(criteriaBuilder.equal(
+                        orderRoot.get("id"),
+                        testRoot.get("orderId")
+                ));
+
+                if (needOrderIdFilter) {
+                    subPredicates.add(orderRoot.get("id").in(orderIdInFilter));
+                }
+
+                if (needOrderFilter) {
+                    subPredicates.add(
+                            orderRoot.get("fromDepartmentId")
+                                    .in(fromDepartmentIn)
+                    );
+                }
+
+                if (needOrderNumberFilter &&
+                        orderNumber != null &&
+                        !orderNumber.isBlank()) {
+
+                    subPredicates.add(
+                            criteriaBuilder.like(
+                                    criteriaBuilder.lower(
+                                            orderRoot.get("orderNumber")
+                                    ),
+                                    "%" + orderNumber
+                                            .trim()
+                                            .toLowerCase() + "%"
+                            )
+                    );
+                }
+
+                if (needEncounterNumberFilter) {
+
+                    var encounterRoot = orderRoot.join("encounter");
+
+                    subPredicates.add(
+                            criteriaBuilder.like(
+                                    criteriaBuilder.lower(
+                                            encounterRoot.get("encounterNumber")
+                                    ),
+                                    "%" + encounterNumber
+                                            .trim()
+                                            .toLowerCase() + "%"
+                            )
+                    );
+                }
+
+                if (needPatientIdFilter) {
+                    subPredicates.add(
+                            orderRoot.get("patientId")
+                                    .in(patientIdIn)
+                    );
+                }
+
+                if (needPatientFilter) {
+
+                    var patientRoot = subQuery.from(Patient.class);
+
+                    subPredicates.add(criteriaBuilder.equal(
+                            patientRoot.get("id"),
+                            orderRoot.get("patientId")
+                    ));
+
+                    if (mrn != null && !mrn.isBlank()) {
+
+                        subPredicates.add(
+                                criteriaBuilder.like(
+                                        criteriaBuilder.lower(
+                                                patientRoot.get(
+                                                        "medicalRecordNumber"
+                                                )
+                                        ),
+                                        "%" + mrn.trim().toLowerCase() + "%"
+                                )
+                        );
+                    }
+
+                    if (patientName != null &&
+                            !patientName.isBlank()) {
+
+                        String like =
+                                "%" +
+                                        patientName.trim().toLowerCase() +
+                                        "%";
+
+                        subPredicates.add(
+                                criteriaBuilder.or(
+                                        criteriaBuilder.like(
+                                                criteriaBuilder.lower(
+                                                        patientRoot.get("firstName")
+                                                ),
+                                                like
+                                        ),
+                                        criteriaBuilder.like(
+                                                criteriaBuilder.lower(
+                                                        patientRoot.get("secondName")
+                                                ),
+                                                like
+                                        ),
+                                        criteriaBuilder.like(
+                                                criteriaBuilder.lower(
+                                                        patientRoot.get("thirdName")
+                                                ),
+                                                like
+                                        ),
+                                        criteriaBuilder.like(
+                                                criteriaBuilder.lower(
+                                                        patientRoot.get("lastName")
+                                                ),
+                                                like
+                                        )
+                                )
+                        );
+                    }
+                }
+
+                subQuery.select(testRoot.get("id"))
+                        .where(subPredicates.toArray(new Predicate[0]));
+
+                predicates.add(criteriaBuilder.exists(subQuery));
+            }
+
+            if (orderTestIdFilter != null) {
+                predicates.add(criteriaBuilder.equal(
+                        testResultRoot.get("orderTestId"),
+                        orderTestIdFilter
+                ));
+            }
+
+            if (profileTestIdFilter != null) {
+                predicates.add(criteriaBuilder.equal(
+                        testResultRoot.get("profileTestId"),
+                        profileTestIdFilter
+                ));
+            }
+
+            if (processingStatusFilter != null) {
+                predicates.add(criteriaBuilder.equal(
+                        testResultRoot.get("processingStatus"),
+                        processingStatusFilter
+                ));
+            }
+
+            if (markerInFilter != null &&
+                    !markerInFilter.isEmpty()) {
+
+                predicates.add(
+                        testResultRoot.get("marker")
+                                .in(markerInFilter)
+                );
+            }
+
+            if (excludeMarkerInFilter != null &&
+                    !excludeMarkerInFilter.isEmpty()) {
+
+                predicates.add(
+                        criteriaBuilder.not(
+                                testResultRoot.get("marker")
+                                        .in(excludeMarkerInFilter)
+                        )
+                );
+            }
+
+            if (approvedByFilter != null &&
+                    !approvedByFilter.isBlank()) {
+
+                predicates.add(criteriaBuilder.equal(
+                        testResultRoot.get("approvedBy"),
+                        approvedByFilter
+                ));
+            }
+
+            if (rejectedByFilter != null &&
+                    !rejectedByFilter.isBlank()) {
+
+                predicates.add(criteriaBuilder.equal(
+                        testResultRoot.get("rejectedBy"),
+                        rejectedByFilter
+                ));
+            }
+
+            if (reviewByFilter != null &&
+                    !reviewByFilter.isBlank()) {
+
+                predicates.add(criteriaBuilder.equal(
+                        testResultRoot.get("reviewBy"),
+                        reviewByFilter
+                ));
+            }
+
+            if (approvedDateFromFilter != null) {
+                predicates.add(
+                        criteriaBuilder.greaterThanOrEqualTo(
+                                testResultRoot.get("approvedDate"),
+                                approvedDateFromFilter
+                        )
+                );
+            }
+
+            if (approvedDateToFilter != null) {
+                predicates.add(
+                        criteriaBuilder.lessThanOrEqualTo(
+                                testResultRoot.get("approvedDate"),
+                                approvedDateToFilter
+                        )
+                );
+            }
+
+            if (rejectedDateFromFilter != null) {
+                predicates.add(
+                        criteriaBuilder.greaterThanOrEqualTo(
+                                testResultRoot.get("rejectedDate"),
+                                rejectedDateFromFilter
+                        )
+                );
+            }
+
+            if (rejectedDateToFilter != null) {
+                predicates.add(
+                        criteriaBuilder.lessThanOrEqualTo(
+                                testResultRoot.get("rejectedDate"),
+                                rejectedDateToFilter
+                        )
+                );
+            }
+
+            if (reviewDateFromFilter != null) {
+                predicates.add(
+                        criteriaBuilder.greaterThanOrEqualTo(
+                                testResultRoot.get("reviewDate"),
+                                reviewDateFromFilter
+                        )
+                );
+            }
+
+            if (reviewDateToFilter != null) {
+                predicates.add(
+                        criteriaBuilder.lessThanOrEqualTo(
+                                testResultRoot.get("reviewDate"),
+                                reviewDateToFilter
+                        )
+                );
+            }
+
+            if (reviewed != null) {
+
+                predicates.add(
+                        reviewed
+                                ? criteriaBuilder.isNotNull(
+                                testResultRoot.get("reviewDate")
+                        )
+                                : criteriaBuilder.isNull(
+                                testResultRoot.get("reviewDate")
+                        )
+                );
+            }
+
+            return criteriaBuilder.and(
+                    predicates.toArray(new Predicate[0])
+            );
+        };
+    }
+    /**
+     * Calculates the normal range and marker of a result for the patient of its order (visit) and saves them.
+     *
+     * @param resultId result id
+     * @return updated result
+     */
+    public DiagnosticOrderTestResult calculateAndSaveNormalRange(Long resultId) {
+        DiagnosticOrderTestResult result = diagnosticOrderTestResultRepository.findById(resultId)
+                .orElseThrow(() -> new BadRequestAlertException(
+                        "notfound",
+                        "diagnostic_order_tests_result",
+                        "DiagnosticOrderTestResult not found with id " + resultId
+                ));
+
+        Long patientId = resolvePatientId(result.getOrderTestId());
+        if (patientId == null) {
+            throw new BadRequestAlertException(
+                    "patient_not_found",
+                    "diagnostic_order_tests_result",
+                    "Patient not found for result id " + resultId
+            );
+        }
+
+        TestResultType resultType = resolveResultTypeByProfileTestId(result.getProfileTestId());
+
+        NormalRangeMatchDTO bestNormalRange =
+                normalRangeMatcherService.findBestNormalRange(result.getProfileTestId(), patientId);
+
+        result.setMarker(NormalRangeMatcherService.calculateMarker(
+                resultType,
+                result.getResultValueNumber(),
+                result.getResultValueText(),
+                bestNormalRange
+        ));
+        result.setNormalRangeValue(buildViewNormalRange(bestNormalRange, resultType));
+
+        DiagnosticOrderTestResult saved = diagnosticOrderTestResultRepository.save(result);
+
+        LOG.debug("[DiagnosticOrderTestResultService] CALCULATE_NORMAL_RANGE - id={} marker={} normalRange={}",
+                saved.getId(), saved.getMarker(), saved.getNormalRangeValue());
+
+        return saved;
+    }
+
+    public List<DiagnosticOrderTestResult> calculateAndSaveNormalRanges(List<Long> resultIds) {
+        LOG.debug("[DiagnosticOrderTestResultService] BULK_CALCULATE_NORMAL_RANGE - count={} ids={}",
+                resultIds.size(), resultIds);
+
+        return resultIds.stream()
+                .distinct()
+                .map(this::calculateAndSaveNormalRange)
+                .toList();
+    }
+
 }

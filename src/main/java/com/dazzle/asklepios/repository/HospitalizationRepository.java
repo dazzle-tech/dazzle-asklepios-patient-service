@@ -6,6 +6,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.List;
+
 public interface HospitalizationRepository extends JpaRepository<Hospitalization, Long> {
 
     Page<Hospitalization> findAllByPatientId(Long patientId, Pageable pageable);
@@ -15,4 +17,10 @@ public interface HospitalizationRepository extends JpaRepository<Hospitalization
             PatientHistoryStatus status,
             Pageable pageable
     );
+    List<Hospitalization> findAllByPatientIdAndStatusNot(
+            Long patientId,
+            PatientHistoryStatus status
+    );
+
+    boolean existsByPatientIdAndStatus(Long patientId, PatientHistoryStatus status);
 }

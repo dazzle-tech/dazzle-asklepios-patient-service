@@ -1,10 +1,15 @@
 package com.dazzle.asklepios.web.rest.vm.uccmedicationorders;
 
 import com.dazzle.asklepios.domain.UrgentCareMedicationOrder;
+import com.dazzle.asklepios.domain.enumeration.FrequencyList;
+import com.dazzle.asklepios.domain.enumeration.MedFrequency;
 import com.dazzle.asklepios.domain.enumeration.MedicationInstructionType;
 import com.dazzle.asklepios.domain.enumeration.MedicationOrderStatus;
+import com.dazzle.asklepios.domain.enumeration.Unit;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 
 public record PatientUccMedicationOrderResponseVM(
         Long id,
@@ -14,7 +19,11 @@ public record PatientUccMedicationOrderResponseVM(
         Long dose,
         String doseUnit,
         String route,
-        String frequency,
+        Integer frequencyNumber,
+        FrequencyList frequencyUnit,
+        Integer duration,
+        LocalTime startTime,
+        LocalDateTime doseTime,
         MedicationOrderStatus status,
         Instant administeredDate,
         String administeredBy,
@@ -29,7 +38,8 @@ public record PatientUccMedicationOrderResponseVM(
         String createdBy,
         Instant createdDate,
         String lastModifiedBy,
-        Instant lastModifiedDate
+        Instant lastModifiedDate,
+        MedFrequency frequency
 ) {
     public static PatientUccMedicationOrderResponseVM ofEntity(UrgentCareMedicationOrder entity) {
         return new PatientUccMedicationOrderResponseVM(
@@ -40,7 +50,11 @@ public record PatientUccMedicationOrderResponseVM(
                 entity.getDose(),
                 entity.getDoseUnit(),
                 entity.getRoute(),
-                entity.getFrequency(),
+                entity.getFrequencyNumber(),
+                entity.getFrequencyUnit(),
+                entity.getDuration(),
+                entity.getStartTime(),
+                entity.getDoseTime(),
                 entity.getStatus(),
                 entity.getAdministeredDate(),
                 entity.getAdministeredBy(),
@@ -55,7 +69,8 @@ public record PatientUccMedicationOrderResponseVM(
                 entity.getCreatedBy(),
                 entity.getCreatedDate(),
                 entity.getLastModifiedBy(),
-                entity.getLastModifiedDate()
+                entity.getLastModifiedDate(),
+                entity.getFrequency()
         );
     }
 }

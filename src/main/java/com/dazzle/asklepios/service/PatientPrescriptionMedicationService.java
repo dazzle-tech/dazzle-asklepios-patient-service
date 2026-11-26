@@ -1,16 +1,23 @@
 package com.dazzle.asklepios.service;
 
 import com.dazzle.asklepios.client.setup.ActiveIngredientClient;
+import com.dazzle.asklepios.client.setup.PharmaceuticalClient;
+import com.dazzle.asklepios.client.setup.dto.PharmaceuticalDTO;
 import com.dazzle.asklepios.domain.PatientPrescription;
+import com.dazzle.asklepios.integration.nahdi.service.dispensing.NahdiDispensingService;
 import com.dazzle.asklepios.domain.PatientPrescriptionMedication;
+import com.dazzle.asklepios.domain.enumeration.BillingItemTypes;
 import com.dazzle.asklepios.domain.enumeration.PrescriptionStatus;
+import com.dazzle.asklepios.domain.enumeration.ServiceSource;
 import com.dazzle.asklepios.repository.PatientPrescriptionMedicationRepository;
 import com.dazzle.asklepios.repository.PatientPrescriptionRepository;
+import com.dazzle.asklepios.security.SecurityUtils;
 import com.dazzle.asklepios.service.dto.patientPrescription.PrescriptionMedicationCreateDTO;
 import com.dazzle.asklepios.service.dto.patientPrescription.PrescriptionMedicationUpdateDTO;
 import com.dazzle.asklepios.service.helper.BrandMedicationHelper;
 import com.dazzle.asklepios.service.helper.ICDTreeHelper;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
+import feign.FeignException;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -19,6 +26,9 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.Instant;
 
 @Service
 @RequiredArgsConstructor
@@ -29,28 +39,48 @@ public class PatientPrescriptionMedicationService {
     private final PatientPrescriptionMedicationRepository patientPrescriptionMedicationRepository;
     private final PatientPrescriptionRepository patientPrescriptionRepository;
     private final ActiveIngredientClient activeIngredientClient;
+    private final PharmaceuticalClient pharmaceuticalClient;
+    private final NahdiDispensingService nahdiDispensingService;
     private final BrandMedicationHelper brandMedicationHelper;
     private final ICDTreeHelper icdTreeHelper;
+    private final PatientServiceAndProductService patientServiceAndProductService;
+    private final ReopenSessionAuditContext reopenSessionAuditContext;
+    private final PrescriptionQuantityCalculator prescriptionQuantityCalculator;
+    private final SubmittedPrescriptionEditPolicy submittedPrescriptionEditPolicy;
 
     public PatientPrescriptionMedication create(PrescriptionMedicationCreateDTO prescriptionMedicationCreateDTO) {
         LOG.debug("create a PrescriptionMedicationCreateDTO={}", prescriptionMedicationCreateDTO);
 
         PatientPrescription header = patientPrescriptionRepository.findById(prescriptionMedicationCreateDTO.prescriptionHeaderId)
                 .orElseThrow(() -> new EntityNotFoundException("PatientPrescription not found: " + prescriptionMedicationCreateDTO.prescriptionHeaderId));
+        submittedPrescriptionEditPolicy.assertCanEdit(header);
 
-        validateChronicVsDuration(prescriptionMedicationCreateDTO.chronicMedication, prescriptionMedicationCreateDTO.duration);
-
-        if (prescriptionMedicationCreateDTO.activeIngredientId != null)
-            activeIngredientClient.existsActiveIngredient(prescriptionMedicationCreateDTO.activeIngredientId);
-        if (prescriptionMedicationCreateDTO.medicationsId != null)
-            brandMedicationHelper.validateBrandMedicationExists(prescriptionMedicationCreateDTO.medicationsId);
-        if (prescriptionMedicationCreateDTO.indicationIcd != null)
-            icdTreeHelper.validateICDDiagnosisExists(prescriptionMedicationCreateDTO.indicationIcd);
-
+        //validateChronicVsDuration(prescriptionMedicationCreateDTO.chronicMedication, prescriptionMedicationCreateDTO.duration);
+        validateMedicationSelection(
+                prescriptionMedicationCreateDTO.activeIngredientId,
+                prescriptionMedicationCreateDTO.medicationsId,
+                prescriptionMedicationCreateDTO.otherMedicationName
+        );
+        validatePharmaceutical(
+                prescriptionMedicationCreateDTO.pharmaceuticalId,
+                prescriptionMedicationCreateDTO.activeIngredientId
+        );
         PatientPrescriptionMedication entity = PatientPrescriptionMedication.builder()
                 .prescriptionHeader(header)
-                .medicationsId(prescriptionMedicationCreateDTO.medicationsId)
-                .activeIngredientId(prescriptionMedicationCreateDTO.activeIngredientId)
+                .medicationsId(
+                        prescriptionMedicationCreateDTO.medicationsId
+                )
+                .pharmaceuticalId(
+                        prescriptionMedicationCreateDTO.pharmaceuticalId
+                )
+                .otherMedicationName(
+                        prescriptionMedicationCreateDTO.otherMedicationName != null
+                                ? prescriptionMedicationCreateDTO.otherMedicationName.trim()
+                                : null
+                )
+                .activeIngredientId(
+                        prescriptionMedicationCreateDTO.activeIngredientId
+                )
                 .instructionsType(required(prescriptionMedicationCreateDTO.instructionsType, "instructionsType"))
                 .instructions(prescriptionMedicationCreateDTO.instructions)
                 .dose(prescriptionMedicationCreateDTO.dose)
@@ -60,6 +90,7 @@ public class PatientPrescriptionMedicationService {
                 .chronicMedication(prescriptionMedicationCreateDTO.chronicMedication)
                 .duration(prescriptionMedicationCreateDTO.duration)
                 .durationType(prescriptionMedicationCreateDTO.durationType)
+                .quantity(prescriptionMedicationCreateDTO.quantity)
                 .maximumDose(prescriptionMedicationCreateDTO.maximumDose)
                 .allowedSubstitute(prescriptionMedicationCreateDTO.allowedSubstitute)
                 .indicationManually(prescriptionMedicationCreateDTO.indicationManually)
@@ -72,10 +103,16 @@ public class PatientPrescriptionMedicationService {
                 .refillUnit(prescriptionMedicationCreateDTO.refillUnit)
                 .notes(prescriptionMedicationCreateDTO.notes)
                 .extraDocumentation(prescriptionMedicationCreateDTO.extraDocumentation)
-                .status(PrescriptionStatus.DRAFT)
+                // A medication added to an already submitted prescription is part of it (sent on the next resend).
+                .status(PrescriptionStatus.SUBMITTED.equals(header.getStatus()) ? PrescriptionStatus.SUBMITTED : PrescriptionStatus.DRAFT)
                 .build();
+        if (entity.getQuantity() == null) {
+            entity.setQuantity(prescriptionQuantityCalculator.calculate(entity));
+        }
 
-        return patientPrescriptionMedicationRepository.saveAndFlush(entity);
+        reopenSessionAuditContext.applyOpenSession(header.getEncounterId());
+        PatientPrescriptionMedication saved = patientPrescriptionMedicationRepository.saveAndFlush(entity);
+        return saved;
     }
 
     public PatientPrescriptionMedication update(Long id, PrescriptionMedicationUpdateDTO prescriptionMedicationUpdateDTO) {
@@ -83,6 +120,10 @@ public class PatientPrescriptionMedicationService {
 
         PatientPrescriptionMedication entity = patientPrescriptionMedicationRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("PatientPrescriptionMedication not found: " + id));
+        Long encounterId = entity.getPrescriptionHeader() == null ? null : entity.getPrescriptionHeader().getEncounterId();
+        submittedPrescriptionEditPolicy.assertCanEdit(entity.getPrescriptionHeader());
+        nahdiDispensingService.assertNotDispensed(entity);
+        validateMedicationIdentityUnchangedAfterSubmit(entity, prescriptionMedicationUpdateDTO);
         if (prescriptionMedicationUpdateDTO.instructionsType != null)
             entity.setInstructionsType(prescriptionMedicationUpdateDTO.instructionsType);
 
@@ -101,8 +142,8 @@ public class PatientPrescriptionMedicationService {
 
         if (prescriptionMedicationUpdateDTO.chronicMedication != null || prescriptionMedicationUpdateDTO.duration != null) {
             Boolean chronic = prescriptionMedicationUpdateDTO.chronicMedication != null ? prescriptionMedicationUpdateDTO.chronicMedication : entity.getChronicMedication();
-            Long duration = prescriptionMedicationUpdateDTO.duration != null ? prescriptionMedicationUpdateDTO.duration : entity.getDuration();
-            validateChronicVsDuration(chronic, duration);
+            BigDecimal duration = prescriptionMedicationUpdateDTO.duration != null ? prescriptionMedicationUpdateDTO.duration : entity.getDuration();
+//             validateChronicVsDuration(chronic, duration);
 
             if (prescriptionMedicationUpdateDTO.chronicMedication != null)
                 entity.setChronicMedication(prescriptionMedicationUpdateDTO.chronicMedication);
@@ -111,6 +152,9 @@ public class PatientPrescriptionMedicationService {
             if (prescriptionMedicationUpdateDTO.durationType != null)
                 entity.setDurationType(prescriptionMedicationUpdateDTO.durationType);
         }
+
+        if (prescriptionMedicationUpdateDTO.quantity != null)
+            entity.setQuantity(prescriptionMedicationUpdateDTO.quantity);
 
         if (prescriptionMedicationUpdateDTO.maximumDose != null)
             entity.setMaximumDose(prescriptionMedicationUpdateDTO.maximumDose);
@@ -128,7 +172,9 @@ public class PatientPrescriptionMedicationService {
         if (prescriptionMedicationUpdateDTO.parametersToMonitor != null)
             entity.setParametersToMonitor(prescriptionMedicationUpdateDTO.parametersToMonitor);
         if (prescriptionMedicationUpdateDTO.administrationInstructions != null)
-            entity.setParametersToMonitor(prescriptionMedicationUpdateDTO.administrationInstructions);
+            entity.setAdministrationInstructions(
+                    prescriptionMedicationUpdateDTO.administrationInstructions
+            );
         if (prescriptionMedicationUpdateDTO.numberOfRefills != null)
             entity.setNumberOfRefills(prescriptionMedicationUpdateDTO.numberOfRefills);
         if (prescriptionMedicationUpdateDTO.refillValue != null)
@@ -140,14 +186,51 @@ public class PatientPrescriptionMedicationService {
         if (prescriptionMedicationUpdateDTO.extraDocumentation != null)
             entity.setExtraDocumentation(prescriptionMedicationUpdateDTO.extraDocumentation);
         if (prescriptionMedicationUpdateDTO.medicationsId != null) {
-            brandMedicationHelper.validateBrandMedicationExists(prescriptionMedicationUpdateDTO.medicationsId);
+            brandMedicationHelper.validateBrandMedicationExists(
+                    prescriptionMedicationUpdateDTO.medicationsId
+            );
+            entity.setMedicationsId(
+                    prescriptionMedicationUpdateDTO.medicationsId
+            );
         }
-        entity.setMedicationsId(prescriptionMedicationUpdateDTO.medicationsId);
+
         if (prescriptionMedicationUpdateDTO.activeIngredientId != null) {
-            activeIngredientClient.existsActiveIngredient(prescriptionMedicationUpdateDTO.activeIngredientId);
-            entity.setActiveIngredientId(prescriptionMedicationUpdateDTO.activeIngredientId);
+            activeIngredientClient.existsActiveIngredient(
+                    prescriptionMedicationUpdateDTO.activeIngredientId
+            );
+            entity.setActiveIngredientId(
+                    prescriptionMedicationUpdateDTO.activeIngredientId
+            );
         }
-        return patientPrescriptionMedicationRepository.saveAndFlush(entity);
+
+        if (prescriptionMedicationUpdateDTO.pharmaceuticalId != null) {
+            validatePharmaceutical(
+                    prescriptionMedicationUpdateDTO.pharmaceuticalId,
+                    entity.getActiveIngredientId()
+            );
+            entity.setPharmaceuticalId(
+                    prescriptionMedicationUpdateDTO.pharmaceuticalId
+            );
+        }
+
+        if (prescriptionMedicationUpdateDTO.otherMedicationName != null) {
+            String otherMedicationName =
+                    prescriptionMedicationUpdateDTO.otherMedicationName.trim();
+
+            if (otherMedicationName.isEmpty()) {
+                throw new BadRequestAlertException(
+                        "Active Ingredient or Other Medication Name is required.",
+                        "patientPrescriptionMedication",
+                        "medicationRequired"
+                );
+            }
+
+            entity.setOtherMedicationName(otherMedicationName);
+        }
+
+        reopenSessionAuditContext.applyOpenSession(encounterId);
+        PatientPrescriptionMedication saved = patientPrescriptionMedicationRepository.saveAndFlush(entity);
+        return saved;
     }
 
 
@@ -173,17 +256,32 @@ public class PatientPrescriptionMedicationService {
     }
 
     @Transactional
-    public PatientPrescriptionMedication cancel(Long id) {
+    public PatientPrescriptionMedication cancel(Long id ,String cancellationReason) {
         LOG.debug("cancel PatientPrescriptionMedication for id={}", id);
 
         PatientPrescriptionMedication entity = patientPrescriptionMedicationRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("PatientPrescriptionMedication not found: " + id));
 
+        Long encounterId = entity.getPrescriptionHeader() == null ? null : entity.getPrescriptionHeader().getEncounterId();
+        submittedPrescriptionEditPolicy.assertCanEdit(entity.getPrescriptionHeader());
+        nahdiDispensingService.assertNotDispensed(entity);
+        patientServiceAndProductService.cancelBySource(
+                ServiceSource.PRESCRIPTION,
+                entity.getId(),
+                BillingItemTypes.MEDICATION,
+                "Prescription medication cancelled"
+        );
+
         entity.setStatus(PrescriptionStatus.CANCELLED);
-        return patientPrescriptionMedicationRepository.saveAndFlush(entity);
+        entity.setCancellationReason(cancellationReason);
+        entity.setCancelledBy(currentUsername());
+        entity.setCancelledDate(Instant.now());
+        reopenSessionAuditContext.applyOpenSession(encounterId);
+        PatientPrescriptionMedication saved = patientPrescriptionMedicationRepository.saveAndFlush(entity);
+        return saved;
     }
 
-    private void validateChronicVsDuration(Boolean chronic, Long duration) {
+    private void validateChronicVsDuration(Boolean chronic, BigDecimal duration) {
         if (Boolean.TRUE.equals(chronic) && duration != null) {
             throw new BadRequestAlertException(
                     "Cannot set chronic medication and duration together.",
@@ -191,6 +289,92 @@ public class PatientPrescriptionMedicationService {
                     "validate"
             );
         }
+    }
+
+    private void validateMedicationSelection(
+            Long activeIngredientId,
+            Long medicationsId,
+            String otherMedicationName
+    ) {
+        if (activeIngredientId == null) {
+            throw new BadRequestAlertException(
+                    "Active Ingredient is required.",
+                    "patientPrescriptionMedication",
+                    "activeIngredientRequired"
+            );
+        }
+
+        activeIngredientClient.existsActiveIngredient(activeIngredientId);
+
+        if (medicationsId != null) {
+            brandMedicationHelper.validateBrandMedicationExists(medicationsId);
+        }
+
+        if (otherMedicationName != null && otherMedicationName.trim().isEmpty()) {
+            throw new BadRequestAlertException(
+                    "Other Medication Name cannot be empty.",
+                    "patientPrescriptionMedication",
+                    "otherMedicationInvalid"
+            );
+        }
+    }
+
+
+    private void validatePharmaceutical(Long pharmaceuticalId, Long activeIngredientId) {
+        if (pharmaceuticalId == null) {
+            return;
+        }
+
+        PharmaceuticalDTO pharmaceutical;
+        try {
+            pharmaceutical = pharmaceuticalClient.getPharmaceutical(pharmaceuticalId);
+        } catch (FeignException.NotFound e) {
+            throw new BadRequestAlertException(
+                    "Pharmaceutical not found: " + pharmaceuticalId,
+                    "patientPrescriptionMedication",
+                    "pharmaceuticalNotFound"
+            );
+        }
+
+        if (pharmaceutical.activeIngredientId() != null
+                && activeIngredientId != null
+                && !pharmaceutical.activeIngredientId().equals(activeIngredientId)) {
+            throw new BadRequestAlertException(
+                    "Pharmaceutical does not belong to the selected Active Ingredient.",
+                    "patientPrescriptionMedication",
+                    "pharmaceuticalMismatch"
+            );
+        }
+    }
+
+    /**
+     * Once a prescription is submitted (sent to the pharmacy), a line's medication cannot be replaced:
+     * the doctor cancels the line and adds a new one, so the pharmacy sees the old line cancelled.
+     */
+    private void validateMedicationIdentityUnchangedAfterSubmit(PatientPrescriptionMedication entity, PrescriptionMedicationUpdateDTO dto) {
+        PatientPrescription header = entity.getPrescriptionHeader();
+        if (header == null || !PrescriptionStatus.SUBMITTED.equals(header.getStatus())) {
+            return;
+        }
+        boolean changed = changedId(dto.activeIngredientId, entity.getActiveIngredientId())
+                || changedId(dto.pharmaceuticalId, entity.getPharmaceuticalId())
+                || changedId(dto.medicationsId, entity.getMedicationsId())
+                || (dto.otherMedicationName != null
+                        && !dto.otherMedicationName.trim().equals(entity.getOtherMedicationName() == null ? "" : entity.getOtherMedicationName().trim()));
+        if (changed) {
+            throw new BadRequestAlertException(
+                    "The medication of a submitted prescription cannot be changed. Cancel it and add a new one.",
+                    "patientPrescriptionMedication",
+                    "medicationChangeAfterSubmit"
+            );
+        }
+    }
+
+    /**
+     * A value sent in the update that differs from the stored one (null means "not sent").
+     */
+    private static boolean changedId(Long newValue, Long currentValue) {
+        return newValue != null && !newValue.equals(currentValue);
     }
 
     private <T> T required(T value, String field) {
@@ -202,5 +386,8 @@ public class PatientPrescriptionMedicationService {
             );
         return value;
     }
-
+    private String currentUsername() {
+        return SecurityUtils.getCurrentUserLogin()
+                .orElseThrow(() -> new BadRequestAlertException("No authenticated user", "Prescription-medication", "unauthenticated"));
+    }
 }

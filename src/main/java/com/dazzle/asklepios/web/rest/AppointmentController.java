@@ -12,12 +12,17 @@ import com.dazzle.asklepios.service.dto.appointment.AppointmentQuickAppointmentD
 import com.dazzle.asklepios.service.dto.appointment.AppointmentRescheduleDTO;
 import com.dazzle.asklepios.service.dto.appointment.AppointmentSearchFilterMultiDepartmentDTO;
 import com.dazzle.asklepios.service.dto.appointment.BulkAppointmentRescheduleDTO;
+import com.dazzle.asklepios.service.dto.appointment.BulkAppointmentTransferDTO;
 import com.dazzle.asklepios.service.dto.appointment.DiagnosticTestAppointmentRescheduleDTO;
 import com.dazzle.asklepios.web.rest.Helper.PaginationUtil;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
+import com.dazzle.asklepios.web.rest.vm.appointment.AppointmentDetailsVM;
+import com.dazzle.asklepios.web.rest.vm.appointment.PatientAppointmentOptionVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.AppointmentLogResponseVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.AppointmentQuickAppointmentResponseVM;
+import com.dazzle.asklepios.web.rest.vm.appointment.AppointmentTransferVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkAppointmentRescheduleResponseVM;
+import com.dazzle.asklepios.web.rest.vm.appointment.BulkAppointmentTransferResponseVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkReschedulePreviewVM;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -38,6 +43,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 @RestController
@@ -79,14 +85,38 @@ public class AppointmentController {
     }
 
     @PostMapping("/appointments/search")
-    public ResponseEntity<List<Appointment>> filterAppointments(@Valid @RequestBody AppointmentSearchFilterMultiDepartmentDTO filter, Pageable pageable) {
-        Page<Appointment> appointment = appointmentService.filterAppointment(filter, pageable);
+    public ResponseEntity<List<AppointmentDetailsVM>> filterAppointments(@Valid @RequestBody AppointmentSearchFilterMultiDepartmentDTO filter, Pageable pageable) {
+        Page<AppointmentDetailsVM> appointment = appointmentService.filterAppointment(filter, pageable);
 
         HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(
                 ServletUriComponentsBuilder.fromCurrentRequest(),
                 appointment
         );
         return new ResponseEntity<>(appointment.getContent(), headers, HttpStatus.OK);
+    }
+
+    @PostMapping("/appointments/patient-portal/search")
+    public ResponseEntity<List<Appointment>> filterAppointmentsByPatientPortal(@Valid @RequestBody AppointmentSearchFilterMultiDepartmentDTO filter, Pageable pageable) {
+        Page<Appointment> appointment = appointmentService.filterAppointmentByPatientPortal(filter, pageable);
+
+        HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(
+                ServletUriComponentsBuilder.fromCurrentRequest(),
+                appointment
+        );
+        return new ResponseEntity<>(appointment.getContent(), headers, HttpStatus.OK);
+    }
+
+    @GetMapping("/appointments/by-patient/{patientId}")
+    public ResponseEntity<List<PatientAppointmentOptionVM>> findByPatient(
+            @PathVariable Long patientId,
+            Pageable pageable
+    ) {
+        Page<PatientAppointmentOptionVM> page = appointmentService.findByPatientId(patientId, pageable);
+        HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(
+                ServletUriComponentsBuilder.fromCurrentRequest(),
+                page
+        );
+        return new ResponseEntity<>(page.getContent(), headers, HttpStatus.OK);
     }
 
     @PutMapping("/appointments/cancel")
@@ -104,6 +134,12 @@ public class AppointmentController {
     @PutMapping("/appointments/{id}/confirm")
     public ResponseEntity<Appointment> confirm(@PathVariable Long id) {
         Appointment result = appointmentService.confirm(id);
+        return ResponseEntity.ok(result);
+    }
+
+    @PutMapping("/appointments/{id}/undo-confirm")
+    public ResponseEntity<Appointment> undoConfirm(@PathVariable Long id) {
+        Appointment result = appointmentService.undoConfirm(id);
         return ResponseEntity.ok(result);
     }
 
@@ -191,9 +227,7 @@ public class AppointmentController {
     }
 
     @PostMapping("/appointments/bulk-reschedule")
-    public ResponseEntity<BulkAppointmentRescheduleResponseVM> bulkReschedule(
-            @Valid @RequestBody BulkAppointmentRescheduleDTO dto
-    ) {
+    public ResponseEntity<BulkAppointmentRescheduleResponseVM> bulkReschedule(@Valid @RequestBody BulkAppointmentRescheduleDTO dto) {
         validateBulkRescheduleDto(dto);
 
         BulkAppointmentRescheduleResponseVM result = appointmentService.bulkReschedule(dto);
@@ -205,30 +239,10 @@ public class AppointmentController {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(result);
     }
 
-    private void validateBulkRescheduleDto(BulkAppointmentRescheduleDTO dto) {
-        if (dto.originalAvailabilityGenerationBatchId() == null) {
-            throw new BadRequestAlertException(
-                    "Original generation batch is required",
-                    "Appointment",
-                    "originalbatch.required"
-            );
-        }
-
-        if (dto.replacementAvailabilityGenerationBatchId() == null) {
-            throw new BadRequestAlertException(
-                    "Replacement generation batch is required",
-                    "Appointment",
-                    "replacementbatch.required"
-            );
-        }
-
-        if (dto.originalAvailabilityGenerationBatchId().equals(dto.replacementAvailabilityGenerationBatchId())) {
-            throw new BadRequestAlertException(
-                    "Original and replacement generation batches cannot be the same",
-                    "Appointment",
-                    "samebatch.invalid"
-            );
-        }
+    @PostMapping("/appointments/bulk-reschedule/notify-patient/{batchId}")
+    public ResponseEntity<Void> notifyPatientForAppointmentReschedule(@PathVariable Long batchId) {
+        appointmentService.notifyPatientForAppointmentReschedule(batchId);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/appointments/by-status-and-dates/without-pagination")
@@ -261,9 +275,7 @@ public class AppointmentController {
     }
 
     @PostMapping("/appointments/search/without-pagination")
-    public ResponseEntity<List<Appointment>> filterAppointmentsWithoutPagination(
-            @Valid @RequestBody AppointmentSearchFilterMultiDepartmentDTO filter
-    ) {
+    public ResponseEntity<List<Appointment>> filterAppointmentsWithoutPagination(@Valid @RequestBody AppointmentSearchFilterMultiDepartmentDTO filter) {
         List<Appointment> appointments = appointmentService.filterAppointmentWithoutPagination(filter);
 
         return ResponseEntity.ok(appointments);
@@ -295,4 +307,58 @@ public class AppointmentController {
         Appointment appointment = appointmentService.createIntegrationAppointment(dto);
         return ResponseEntity.ok(appointment);
     }
+
+    @GetMapping("/appointments/transfer/sources")
+    public ResponseEntity<List<AppointmentTransferVM>> getTransferSourceAppointments(@RequestParam LocalDate startDate, @RequestParam LocalDate endDate) {
+        return ResponseEntity.ok(
+                appointmentService.getTransferSourceAppointments(
+                        startDate,
+                        endDate
+                )
+        );
+    }
+
+    @GetMapping("/appointments/transfer/targets")
+    public ResponseEntity<List<AppointmentTransferVM>> getTransferTargetAppointments(@RequestParam Long departmentId, @RequestParam LocalDate startDate, @RequestParam LocalDate endDate) {
+        return ResponseEntity.ok(
+                appointmentService.getTransferTargetAppointments(
+                        departmentId,
+                        startDate,
+                        endDate
+                )
+        );
+    }
+
+    @PostMapping("/appointments/bulk-transfer")
+    public ResponseEntity<BulkAppointmentTransferResponseVM> bulkAppointmentTransfer(@Valid @RequestBody BulkAppointmentTransferDTO dto) {
+
+        return ResponseEntity.ok(appointmentService.bulkAppointmentTransfer(dto));
+    }
+
+    private void validateBulkRescheduleDto(BulkAppointmentRescheduleDTO dto) {
+        if (dto.originalAvailabilityGenerationBatchId() == null) {
+            throw new BadRequestAlertException(
+                    "Original generation batch is required",
+                    "Appointment",
+                    "originalbatch.required"
+            );
+        }
+
+        if (dto.replacementAvailabilityGenerationBatchId() == null) {
+            throw new BadRequestAlertException(
+                    "Replacement generation batch is required",
+                    "Appointment",
+                    "replacementbatch.required"
+            );
+        }
+
+        if (dto.originalAvailabilityGenerationBatchId().equals(dto.replacementAvailabilityGenerationBatchId())) {
+            throw new BadRequestAlertException(
+                    "Original and replacement generation batches cannot be the same",
+                    "Appointment",
+                    "samebatch.invalid"
+            );
+        }
+    }
+
 }

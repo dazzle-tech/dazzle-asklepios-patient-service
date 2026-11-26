@@ -5,16 +5,27 @@ import com.dazzle.asklepios.client.setup.ServiceClient;
 import com.dazzle.asklepios.client.setup.dto.ProcedureSetupDTO;
 import com.dazzle.asklepios.client.setup.dto.ServiceSetupDTO;
 import com.dazzle.asklepios.domain.DentalProcedure;
+import com.dazzle.asklepios.domain.DentalToothApproval;
+import com.dazzle.asklepios.domain.enumeration.DentalToothApprovalStatus;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientEncounter;
 import com.dazzle.asklepios.domain.PatientServiceAndProduct;
 import com.dazzle.asklepios.domain.enumeration.BillingItemTypes;
+import com.dazzle.asklepios.domain.enumeration.Currency;
 import com.dazzle.asklepios.domain.enumeration.ServiceSource;
+import com.dazzle.asklepios.domain.enumeration.PaymentStatus;
+import com.dazzle.asklepios.domain.enumeration.FdiToothNumber;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
+import com.dazzle.asklepios.integration.waseel.service.readiness.PreAuthorizationReadiness;
+import com.dazzle.asklepios.integration.waseel.service.EncounterPreAuthorizationSyncService;
+import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationResolutionService;
 import com.dazzle.asklepios.repository.DentalProcedureRepository;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.repository.PatientServiceAndProductRepository;
 import com.dazzle.asklepios.security.SecurityUtils;
+import com.dazzle.asklepios.service.dto.billing.BillingOperationResult;
+import com.dazzle.asklepios.service.dto.billing.InsurancePriceListCoverageCheckResult;
 import com.dazzle.asklepios.service.dto.dentalProcedure.DentalProcedureCreateDTO;
 import com.dazzle.asklepios.service.dto.dentalProcedure.DentalProcedureUpdateDTO;
 import com.dazzle.asklepios.service.helper.CDTCodeHelper;
@@ -24,6 +35,7 @@ import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import feign.FeignException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -34,7 +46,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
-import java.util.Optional;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
 
@@ -53,6 +71,12 @@ public class DentalProcedureService {
     private final CDTCodeHelper cdtCodeHelper;
     private final ProcedureClient procedureClient;
     private final ServiceClient serviceClient;
+    private final EncounterPreAuthorizationSyncService encounterPreAuthorizationSyncService;
+    private final PreAuthorizationResolutionService preAuthorizationResolutionService;
+    private final BillingEngineService billingEngineService;
+    private final PatientServiceAndProductService patientServiceAndProductService;
+    private final InsurancePriceListCoverageService insurancePriceListCoverageService;
+    private final ReopenSessionAuditContext reopenSessionAuditContext;
 
     public DentalProcedureService(
             DentalProcedureRepository dentalProcedureRepository,
@@ -63,7 +87,13 @@ public class DentalProcedureService {
             ProcedureHelper procedureHelper,
             CDTCodeHelper cdtCodeHelper,
             ProcedureClient procedureClient,
-            ServiceClient serviceClient
+            ServiceClient serviceClient,
+            EncounterPreAuthorizationSyncService encounterPreAuthorizationSyncService,
+            PreAuthorizationResolutionService preAuthorizationResolutionService,
+            @Lazy BillingEngineService billingEngineService,
+            @Lazy PatientServiceAndProductService patientServiceAndProductService,
+            InsurancePriceListCoverageService insurancePriceListCoverageService,
+            ReopenSessionAuditContext reopenSessionAuditContext
     ) {
         this.dentalProcedureRepository = dentalProcedureRepository;
         this.patientRepository = patientRepository;
@@ -74,11 +104,23 @@ public class DentalProcedureService {
         this.cdtCodeHelper = cdtCodeHelper;
         this.procedureClient = procedureClient;
         this.serviceClient = serviceClient;
+        this.encounterPreAuthorizationSyncService = encounterPreAuthorizationSyncService;
+        this.preAuthorizationResolutionService = preAuthorizationResolutionService;
+        this.billingEngineService = billingEngineService;
+        this.patientServiceAndProductService = patientServiceAndProductService;
+        this.insurancePriceListCoverageService = insurancePriceListCoverageService;
+        this.reopenSessionAuditContext = reopenSessionAuditContext;
     }
 
     public DentalProcedure create(DentalProcedureCreateDTO dto) {
-        LOG.info("Create DentalProcedure started. patientId={}, encounterId={}, procedureId={}, serviceId={}, cdtCodeId={}",
-                dto.patientId(), dto.encounterId(), dto.procedureId(), dto.serviceId(), dto.cdtCodeId());
+        LOG.info(
+                "Create DentalProcedure started. patientId={}, encounterId={}, procedureId={}, serviceId={}, cdtCodeId={}",
+                dto.patientId(),
+                dto.encounterId(),
+                dto.procedureId(),
+                dto.serviceId(),
+                dto.cdtCodeId()
+        );
 
         Patient patient = getPatient(dto.patientId());
         PatientEncounter encounter = getEncounter(dto.encounterId());
@@ -89,24 +131,51 @@ public class DentalProcedureService {
 
         ServiceSetupDTO setupService = null;
         if (dto.serviceId() != null) {
-            LOG.info("DentalProcedure has serviceId. Fetching service setup. serviceId={}", dto.serviceId());
             setupService = fetchServiceSetup(dto.serviceId());
-        } else {
-            LOG.info("DentalProcedure has no serviceId. Service billing item will not be created.");
         }
 
         DentalProcedure entity = buildDentalProcedure(dto, patient, encounter);
 
         try {
+            List<InsurancePriceListCoverageCheckResult> coverageChecks =
+                    new ArrayList<>();
+            coverageChecks.add(
+                    insurancePriceListCoverageService.check(
+                            encounter.getId(),
+                            BillingItemTypes.PROCEDURE,
+                            null,
+                            setupProcedure.id(),
+                            null,
+                            null,
+                            setupProcedure.currency()
+                    )
+            );
+            if (setupService != null) {
+                coverageChecks.add(
+                        insurancePriceListCoverageService.check(
+                                encounter.getId(),
+                                BillingItemTypes.SERVICE,
+                                setupService.id(),
+                                null,
+                                null,
+                                null,
+                                setupService.currency()
+                        )
+                );
+            }
+            insurancePriceListCoverageService.requireAllCoveredOrAcknowledged(
+                    coverageChecks,
+                    dto.acceptUncoveredAsCash()
+            );
+
+            reopenSessionAuditContext.applyOpenSession(encounter.getId());
             DentalProcedure saved = dentalProcedureRepository.saveAndFlush(entity);
 
-            LOG.info("DentalProcedure saved. dentalProcedureId={}, procedureId={}, serviceId={}",
-                    saved.getId(), saved.getProcedureId(), saved.getServiceId());
+            List<PatientServiceAndProduct> billingLines =
+                    createBillingLinesPerTooth(saved, setupProcedure, setupService, dto.notes(), dto.surface());
 
-            createProcedureBillingItem(saved, setupProcedure, dto.notes(), dto.surface());
-            createServiceBillingItemIfExists(saved, setupService, dto.notes(), dto.surface());
+            saved.setPreAuthorizationPending(completeDentalBillingFlow(encounter, billingLines));
 
-            LOG.info("Create DentalProcedure completed. dentalProcedureId={}", saved.getId());
             return saved;
         } catch (DataIntegrityViolationException | JpaSystemException e) {
             throw handleConstraintViolation(e);
@@ -115,20 +184,39 @@ public class DentalProcedureService {
 
     @Transactional(readOnly = true)
     public Page<DentalProcedure> findAllByPatientId(Long patientId, boolean showCancelled, Pageable pageable) {
-        if (showCancelled) {
-            LOG.debug("Fetch DentalProcedures with cancelled. patientId={}", patientId);
-            return dentalProcedureRepository.findByPatientId(patientId, pageable);
-        }
+        Page<DentalProcedure> page = showCancelled
+                ? dentalProcedureRepository.findByPatientId(patientId, pageable)
+                : dentalProcedureRepository.findByPatientIdAndCancelledFalse(patientId, pageable);
+        attachToothApprovals(page.getContent());
+        return page;
+    }
 
-        LOG.debug("Fetch DentalProcedures without cancelled. patientId={}", patientId);
-        return dentalProcedureRepository.findByPatientIdAndCancelledFalse(patientId, pageable);
+    /** Each tooth's insurance state from its procedure billing line, read for the whole page at once. */
+    private void attachToothApprovals(List<DentalProcedure> procedures) {
+        if (procedures.isEmpty()) {
+            return;
+        }
+        Map<Long, List<PatientServiceAndProduct>> toothLinesByProcedure = patientServiceAndProductRepository
+                .findByServiceSourceInAndSourceIdIn(
+                        List.of(ServiceSource.DENTAL_PROCEDURE),
+                        procedures.stream().map(DentalProcedure::getId).toList()
+                )
+                .stream()
+                .filter(line -> line.getBillingItemType() == BillingItemTypes.PROCEDURE)
+                .filter(line -> line.getToothNumber() != null)
+                .sorted(Comparator.comparing(PatientServiceAndProduct::getId))
+                .collect(Collectors.groupingBy(PatientServiceAndProduct::getSourceId));
+
+        procedures.forEach(procedure -> procedure.setToothApprovals(
+                toothLinesByProcedure.getOrDefault(procedure.getId(), List.of()).stream()
+                        .map(line -> new DentalToothApproval(line.getToothNumber(), DentalToothApprovalStatus.of(line)))
+                        .toList()
+        ));
     }
 
     public DentalProcedure update(DentalProcedureUpdateDTO dto) {
-        LOG.info("Update DentalProcedure started. dentalProcedureId={}, procedureId={}, serviceId={}, cdtCodeId={}",
-                dto.id(), dto.procedureId(), dto.serviceId(), dto.cdtCodeId());
-
         DentalProcedure entity = getDentalProcedure(dto.id());
+        Long ownedEncounterId = entity.getEncounter() == null ? null : entity.getEncounter().getId();
 
         if (entity.isCancelled()) {
             throw new BadRequestAlertException(
@@ -138,13 +226,13 @@ public class DentalProcedureService {
             );
         }
 
-        Optional<PatientServiceAndProduct> procedureBillingItem =
-                findBillingItem(entity.getId(), BillingItemTypes.PROCEDURE);
+        List<PatientServiceAndProduct> procedureBillingLines =
+                findBillingLines(entity.getId(), BillingItemTypes.PROCEDURE);
 
-        Optional<PatientServiceAndProduct> serviceBillingItem =
-                findBillingItem(entity.getId(), BillingItemTypes.SERVICE);
+        List<PatientServiceAndProduct> serviceBillingLines =
+                findBillingLines(entity.getId(), BillingItemTypes.SERVICE);
 
-        if (procedureBillingItem.isPresent() && Boolean.TRUE.equals(procedureBillingItem.get().getIsBilled())) {
+        if (anyBilled(procedureBillingLines)) {
             throw new BadRequestAlertException(
                     "procedureAlreadyBilled",
                     "dentalProcedure",
@@ -152,7 +240,7 @@ public class DentalProcedureService {
             );
         }
 
-        if (serviceBillingItem.isPresent() && Boolean.TRUE.equals(serviceBillingItem.get().getIsBilled())) {
+        if (anyBilled(serviceBillingLines)) {
             throw new BadRequestAlertException(
                     "serviceAlreadyBilled",
                     "dentalProcedure",
@@ -166,85 +254,76 @@ public class DentalProcedureService {
 
         ServiceSetupDTO setupService = null;
         if (dto.serviceId() != null) {
-            LOG.info("DentalProcedure update has serviceId. Fetching service setup. serviceId={}", dto.serviceId());
             setupService = fetchServiceSetup(dto.serviceId());
-        } else {
-            LOG.info("DentalProcedure update has no serviceId. Existing non-billed service billing item will be deleted if exists.");
         }
 
-        deleteBillingItemIfNotBilled(procedureBillingItem, entity.getId(), BillingItemTypes.PROCEDURE);
-        deleteBillingItemIfNotBilled(serviceBillingItem, entity.getId(), BillingItemTypes.SERVICE);
+        deleteUnbilledLines(procedureBillingLines);
+        deleteUnbilledLines(serviceBillingLines);
 
         updateDentalProcedureFields(entity, dto);
 
         try {
+            reopenSessionAuditContext.applyOpenSession(ownedEncounterId);
             DentalProcedure updated = dentalProcedureRepository.saveAndFlush(entity);
 
-            LOG.info("DentalProcedure updated. dentalProcedureId={}, procedureId={}, serviceId={}",
-                    updated.getId(), updated.getProcedureId(), updated.getServiceId());
+            List<PatientServiceAndProduct> billingLines =
+                    createBillingLinesPerTooth(updated, setupProcedure, setupService, dto.notes(), dto.surface());
 
-            createProcedureBillingItem(updated, setupProcedure, dto.notes(), dto.surface());
-            createServiceBillingItemIfExists(updated, setupService, dto.notes(), dto.surface());
+            updated.setPreAuthorizationPending(completeDentalBillingFlow(updated.getEncounter(), billingLines));
 
-            LOG.info("Update DentalProcedure completed. dentalProcedureId={}", updated.getId());
             return updated;
         } catch (DataIntegrityViolationException | JpaSystemException e) {
             throw handleConstraintViolation(e);
         }
     }
 
-    public DentalProcedure cancel(Long id) {
-        LOG.info("Cancel DentalProcedure started. dentalProcedureId={}", id);
-
+    public DentalProcedure cancel(Long id, String cancellationReason) {
         SecurityUtils.getCurrentUserLogin()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "User not authenticated."));
 
         DentalProcedure entity = getDentalProcedure(id);
+        Long ownedEncounterId = entity.getEncounter() == null ? null : entity.getEncounter().getId();
 
         if (entity.isCancelled()) {
             throw new BadRequestAlertException(
-                    "alreadyCancelled",
+                    "DentalProcedure is already cancelled",
                     "dentalProcedure",
-                    "DentalProcedure is already cancelled"
+                    "alreadyCancelled"
             );
         }
-
-        Optional<PatientServiceAndProduct> procedureBillingItem =
-                findBillingItem(entity.getId(), BillingItemTypes.PROCEDURE);
-
-        Optional<PatientServiceAndProduct> serviceBillingItem =
-                findBillingItem(entity.getId(), BillingItemTypes.SERVICE);
-
-        if (procedureBillingItem.isPresent() && Boolean.TRUE.equals(procedureBillingItem.get().getIsBilled())) {
+        if (cancellationReason == null || cancellationReason.trim().isEmpty()) {
             throw new BadRequestAlertException(
-                    "procedureAlreadyBilled",
+                    "Cancellation reason is required",
                     "dentalProcedure",
-                    "Cannot cancel dental procedure because procedure billing item is already billed"
+                    "cancellationReasonRequired"
             );
         }
 
-        if (serviceBillingItem.isPresent() && Boolean.TRUE.equals(serviceBillingItem.get().getIsBilled())) {
-            throw new BadRequestAlertException(
-                    "serviceAlreadyBilled",
-                    "dentalProcedure",
-                    "Cannot cancel dental procedure because service billing item is already billed"
-            );
-        }
 
-        deleteBillingItemIfNotBilled(procedureBillingItem, entity.getId(), BillingItemTypes.PROCEDURE);
-        deleteBillingItemIfNotBilled(serviceBillingItem, entity.getId(), BillingItemTypes.SERVICE);
+        patientServiceAndProductService.cancelAllBySource(
+                ServiceSource.DENTAL_PROCEDURE,
+                entity.getId(),
+                BillingItemTypes.PROCEDURE,
+                cancellationReason
+        );
+        patientServiceAndProductService.cancelAllBySource(
+                ServiceSource.DENTAL_PROCEDURE,
+                entity.getId(),
+                BillingItemTypes.SERVICE,
+                cancellationReason
+        );
 
         entity.setCancelled(true);
+        entity.setCancellationReason(cancellationReason);
+        entity.setCancelledBy(SecurityUtils.getCurrentUserLogin().orElse("unknown"));
+        entity.setCancelledDate(Instant.now());
 
-        DentalProcedure cancelled = dentalProcedureRepository.saveAndFlush(entity);
-
-        LOG.info("Cancel DentalProcedure completed. dentalProcedureId={}", cancelled.getId());
-        return cancelled;
+        reopenSessionAuditContext.applyOpenSession(ownedEncounterId);
+        DentalProcedure saved = dentalProcedureRepository.saveAndFlush(entity);
+        return saved;
     }
 
     private Patient getPatient(Long patientId) {
-        LOG.debug("Fetching patient. patientId={}", patientId);
-
         return patientRepository.findById(patientId)
                 .orElseThrow(() -> new BadRequestAlertException(
                         "patientNotFound",
@@ -254,8 +333,6 @@ public class DentalProcedureService {
     }
 
     private PatientEncounter getEncounter(Long encounterId) {
-        LOG.debug("Fetching encounter. encounterId={}", encounterId);
-
         return patientEncounterRepository.findById(encounterId)
                 .orElseThrow(() -> new BadRequestAlertException(
                         "encounterNotFound",
@@ -265,8 +342,6 @@ public class DentalProcedureService {
     }
 
     private DentalProcedure getDentalProcedure(Long id) {
-        LOG.debug("Fetching DentalProcedure. dentalProcedureId={}", id);
-
         return dentalProcedureRepository.findById(id)
                 .orElseThrow(() -> new BadRequestAlertException(
                         "idNotFound",
@@ -276,9 +351,6 @@ public class DentalProcedureService {
     }
 
     private void validateCreateReferences(DentalProcedureCreateDTO dto) {
-        LOG.debug("Validating create references. procedureId={}, serviceId={}, cdtCodeId={}",
-                dto.procedureId(), dto.serviceId(), dto.cdtCodeId());
-
         procedureHelper.validateProcedureExists(dto.procedureId());
 
         if (dto.serviceId() != null) {
@@ -291,9 +363,6 @@ public class DentalProcedureService {
     }
 
     private void validateUpdateReferences(DentalProcedureUpdateDTO dto) {
-        LOG.debug("Validating update references. procedureId={}, serviceId={}, cdtCodeId={}",
-                dto.procedureId(), dto.serviceId(), dto.cdtCodeId());
-
         procedureHelper.validateProcedureExists(dto.procedureId());
 
         if (dto.serviceId() != null) {
@@ -306,16 +375,10 @@ public class DentalProcedureService {
     }
 
     private ProcedureSetupDTO fetchProcedureSetup(Long procedureId) {
-        LOG.info("Fetching procedure setup. procedureId={}", procedureId);
-
         try {
             ProcedureSetupDTO setupProcedure = procedureClient.getProcedure(procedureId);
 
-            LOG.debug("Procedure setup response. procedureId={}, response={}", procedureId, setupProcedure);
-
             if (setupProcedure == null || setupProcedure.id() == null) {
-                LOG.error("Procedure setup response is null or invalid. procedureId={}, response={}", procedureId, setupProcedure);
-
                 throw new BadRequestAlertException(
                         "procedureSetupNotFound",
                         "dentalProcedure",
@@ -323,22 +386,14 @@ public class DentalProcedureService {
                 );
             }
 
-            LOG.info("Procedure setup fetched. procedureId={}, price={}, currency={}",
-                    setupProcedure.id(), setupProcedure.price(), setupProcedure.currency());
-
             return setupProcedure;
         } catch (FeignException.NotFound e) {
-            LOG.error("Procedure setup not found. procedureId={}, status={}", procedureId, e.status(), e);
-
             throw new BadRequestAlertException(
                     "procedureSetupNotFound",
                     "dentalProcedure",
                     "Procedure setup not found with id " + procedureId
             );
         } catch (FeignException e) {
-            LOG.error("Failed to fetch procedure setup. procedureId={}, status={}, body={}",
-                    procedureId, e.status(), e.contentUTF8(), e);
-
             throw new BadRequestAlertException(
                     "procedureSetupUnreachable",
                     "dentalProcedure",
@@ -348,21 +403,14 @@ public class DentalProcedureService {
     }
 
     private ServiceSetupDTO fetchServiceSetup(Long serviceId) {
-        LOG.info("Fetching service setup. serviceId={}", serviceId);
-
         if (serviceId == null) {
-            LOG.debug("serviceId is null. Skip fetching service setup.");
             return null;
         }
 
         try {
             ServiceSetupDTO setupService = serviceClient.getServiceDetails(serviceId);
 
-            LOG.debug("Service setup response. serviceId={}, response={}", serviceId, setupService);
-
             if (setupService == null || setupService.id() == null) {
-                LOG.error("Service setup response is null or invalid. serviceId={}, response={}", serviceId, setupService);
-
                 throw new BadRequestAlertException(
                         "serviceSetupNotFound",
                         "dentalProcedure",
@@ -370,22 +418,14 @@ public class DentalProcedureService {
                 );
             }
 
-            LOG.info("Service setup fetched. serviceId={}, price={}, currency={}",
-                    setupService.id(), setupService.price(), setupService.currency());
-
             return setupService;
         } catch (FeignException.NotFound e) {
-            LOG.error("Service setup not found. serviceId={}, status={}", serviceId, e.status(), e);
-
             throw new BadRequestAlertException(
                     "serviceSetupNotFound",
                     "dentalProcedure",
                     "Service setup not found with id " + serviceId
             );
         } catch (FeignException e) {
-            LOG.error("Failed to fetch service setup. serviceId={}, status={}, body={}",
-                    serviceId, e.status(), e.contentUTF8(), e);
-
             throw new BadRequestAlertException(
                     "serviceSetupUnreachable",
                     "dentalProcedure",
@@ -402,7 +442,7 @@ public class DentalProcedureService {
         return DentalProcedure.builder()
                 .patient(patient)
                 .encounter(encounter)
-                .toothNumber(dto.toothNumber())
+                .toothNumbers(normalizeToothNumbers(dto.toothNumbers(), patient))
                 .surface(dto.surface())
                 .anesthesiaUsed(dto.anesthesiaUsed())
                 .dose(dto.dose())
@@ -412,12 +452,14 @@ public class DentalProcedureService {
                 .serviceId(dto.serviceId())
                 .cdtCodeId(dto.cdtCodeId())
                 .notes(dto.notes())
+                .informedConsentObtained(Boolean.TRUE.equals(dto.informedConsentObtained()))
+                .treatmentOutcome(blankToNull(dto.treatmentOutcome()))
                 .cancelled(false)
                 .build();
     }
 
     private void updateDentalProcedureFields(DentalProcedure entity, DentalProcedureUpdateDTO dto) {
-        entity.setToothNumber(dto.toothNumber());
+        entity.setToothNumbers(normalizeToothNumbers(dto.toothNumbers(), entity.getPatient()));
         entity.setSurface(dto.surface());
         entity.setAnesthesiaUsed(dto.anesthesiaUsed());
         entity.setDose(dto.dose());
@@ -427,70 +469,54 @@ public class DentalProcedureService {
         entity.setServiceId(dto.serviceId());
         entity.setCdtCodeId(dto.cdtCodeId());
         entity.setNotes(dto.notes());
+        entity.setInformedConsentObtained(Boolean.TRUE.equals(dto.informedConsentObtained()));
+        entity.setTreatmentOutcome(blankToNull(dto.treatmentOutcome()));
     }
 
-    private void createProcedureBillingItem(
+    private String blankToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
+     * One procedure line, and one line of its linked service, for each tooth: the setup price is the
+     * price of one tooth, and Waseel needs the tooth (bodySite) on every tooth-specific item.
+     */
+    private List<PatientServiceAndProduct> createBillingLinesPerTooth(
             DentalProcedure dentalProcedure,
             ProcedureSetupDTO setupProcedure,
-            String notes,
-            String surface
-    ) {
-        LOG.info("Creating PROCEDURE billing item. dentalProcedureId={}, procedureId={}",
-                dentalProcedure.getId(), setupProcedure.id());
-
-        PatientServiceAndProduct billingItem = buildProcedureBillingItem(
-                dentalProcedure,
-                setupProcedure,
-                notes,
-                surface
-        );
-
-        PatientServiceAndProduct saved = patientServiceAndProductRepository.saveAndFlush(billingItem);
-
-        LOG.info("PROCEDURE billing item created. dentalProcedureId={}, billingItemId={}, procedureId={}, totalAmount={}",
-                dentalProcedure.getId(), saved.getId(), saved.getProcedureId(), saved.getTotalAmount());
-    }
-
-    private void createServiceBillingItemIfExists(
-            DentalProcedure dentalProcedure,
             ServiceSetupDTO setupService,
             String notes,
             String surface
     ) {
-        if (setupService == null) {
-            LOG.warn("Skip creating SERVICE billing item because setupService is null. dentalProcedureId={}, serviceId={}",
-                    dentalProcedure.getId(), dentalProcedure.getServiceId());
-            return;
+        List<PatientServiceAndProduct> billingLines = new ArrayList<>();
+        for (String tooth : dentalProcedure.getToothNumbers()) {
+            billingLines.add(patientServiceAndProductRepository.saveAndFlush(
+                    buildProcedureBillingItem(dentalProcedure, setupProcedure, notes, surface, tooth)));
+            if (setupService != null) {
+                billingLines.add(patientServiceAndProductRepository.saveAndFlush(
+                        buildServiceBillingItem(dentalProcedure, setupService, notes, surface, tooth)));
+            }
         }
-
-        LOG.info("Creating SERVICE billing item. dentalProcedureId={}, serviceId={}",
-                dentalProcedure.getId(), setupService.id());
-
-        PatientServiceAndProduct billingItem = buildServiceBillingItem(
-                dentalProcedure,
-                setupService,
-                notes,
-                surface
-        );
-
-        PatientServiceAndProduct saved = patientServiceAndProductRepository.saveAndFlush(billingItem);
-
-        LOG.info("SERVICE billing item created. dentalProcedureId={}, billingItemId={}, serviceId={}, totalAmount={}",
-                dentalProcedure.getId(), saved.getId(), saved.getServiceId(), saved.getTotalAmount());
+        return billingLines;
     }
 
     private PatientServiceAndProduct buildProcedureBillingItem(
             DentalProcedure dentalProcedure,
             ProcedureSetupDTO setupProcedure,
             String notes,
-            String surface
+            String surface,
+            String tooth
     ) {
-        BigDecimal unitPrice = BigDecimal.valueOf(setupProcedure.price() == null ? 0L : setupProcedure.price());
+        BigDecimal unitPrice = setupProcedure.price();
         Long quantity = 1L;
         BigDecimal totalAmount = unitPrice.multiply(BigDecimal.valueOf(quantity));
-        String billingNotes = buildBillingNotesValue(notes, surface);
+        String billingNotes = buildBillingNotesValue(notes, surface, List.of(tooth));
 
-        return PatientServiceAndProduct.builder()
+        PatientServiceAndProduct.PatientServiceAndProductBuilder builder = PatientServiceAndProduct.builder()
                 .patientId(dentalProcedure.getPatient().getId())
                 .encounterId(dentalProcedure.getEncounter().getId())
                 .billingItemType(BillingItemTypes.PROCEDURE)
@@ -498,6 +524,7 @@ public class DentalProcedureService {
                 .serviceId(null)
                 .serviceSource(ServiceSource.DENTAL_PROCEDURE)
                 .sourceId(dentalProcedure.getId())
+                .toothNumber(tooth)
                 .quantity(quantity)
                 .unitPrice(unitPrice)
                 .discountAmount(BigDecimal.ZERO)
@@ -508,22 +535,35 @@ public class DentalProcedureService {
                 .isBilled(Boolean.FALSE)
                 .billingInvoiceId(null)
                 .billingInvoiceItemId(null)
-                .notes(billingNotes)
-                .build();
+                .notes(billingNotes);
+
+        applyDentalInsuranceCoverage(
+                builder,
+                dentalProcedure.getEncounter().getId(),
+                BillingItemTypes.PROCEDURE,
+                null,
+                setupProcedure.id(),
+                null,
+                null,
+                setupProcedure.currency()
+        );
+
+        return builder.build();
     }
 
     private PatientServiceAndProduct buildServiceBillingItem(
             DentalProcedure dentalProcedure,
             ServiceSetupDTO setupService,
             String notes,
-            String surface
+            String surface,
+            String tooth
     ) {
-        BigDecimal unitPrice = BigDecimal.valueOf(setupService.price() == null ? 0L : setupService.price());
+        BigDecimal unitPrice = setupService.price();
         Long quantity = 1L;
         BigDecimal totalAmount = unitPrice.multiply(BigDecimal.valueOf(quantity));
-        String billingNotes = buildBillingNotesValue(notes, surface);
+        String billingNotes = buildBillingNotesValue(notes, surface, List.of(tooth));
 
-        return PatientServiceAndProduct.builder()
+        PatientServiceAndProduct.PatientServiceAndProductBuilder builder = PatientServiceAndProduct.builder()
                 .patientId(dentalProcedure.getPatient().getId())
                 .encounterId(dentalProcedure.getEncounter().getId())
                 .billingItemType(BillingItemTypes.SERVICE)
@@ -531,6 +571,7 @@ public class DentalProcedureService {
                 .serviceId(setupService.id())
                 .serviceSource(ServiceSource.DENTAL_PROCEDURE)
                 .sourceId(dentalProcedure.getId())
+                .toothNumber(tooth)
                 .quantity(quantity)
                 .unitPrice(unitPrice)
                 .discountAmount(BigDecimal.ZERO)
@@ -541,54 +582,153 @@ public class DentalProcedureService {
                 .isBilled(Boolean.FALSE)
                 .billingInvoiceId(null)
                 .billingInvoiceItemId(null)
-                .notes(billingNotes)
-                .build();
+                .notes(billingNotes);
+
+        applyDentalInsuranceCoverage(
+                builder,
+                dentalProcedure.getEncounter().getId(),
+                BillingItemTypes.SERVICE,
+                setupService.id(),
+                null,
+                null,
+                null,
+                setupService.currency()
+        );
+
+        return builder.build();
     }
 
+    private void applyDentalInsuranceCoverage(
+            PatientServiceAndProduct.PatientServiceAndProductBuilder builder,
+            Long encounterId,
+            BillingItemTypes billingItemType,
+            Long serviceId,
+            Long procedureId,
+            Long diagnosticTestId,
+            Long brandMedicationId,
+            Currency currency
+    ) {
+        var coverageCheck = insurancePriceListCoverageService.check(
+                encounterId,
+                billingItemType,
+                serviceId,
+                procedureId,
+                diagnosticTestId,
+                brandMedicationId,
+                currency
+        );
+        if (coverageCheck.requiresCashConfirmation()) {
+            insurancePriceListCoverageService.applyUncoveredCash(builder, coverageCheck);
+            return;
+        }
 
-    private Optional<PatientServiceAndProduct> findBillingItem(
+        preAuthorizationResolutionService.resolveAndPrepareNewItem(
+                builder,
+                encounterId,
+                billingItemType,
+                procedureId,
+                serviceId,
+                diagnosticTestId,
+                brandMedicationId,
+                true,
+                currency
+        );
+
+        preAuthorizationResolutionService.enrichWaseelSbsMappingForBillingItem(
+                builder,
+                billingItemType,
+                procedureId,
+                serviceId,
+                diagnosticTestId,
+                brandMedicationId
+        );
+    }
+
+    /** The lines of a dental procedure of one billing type: one per tooth. */
+    private List<PatientServiceAndProduct> findBillingLines(
             Long dentalProcedureId,
             BillingItemTypes billingItemType
     ) {
-        LOG.debug("Finding billing item. dentalProcedureId={}, billingItemType={}",
-                dentalProcedureId, billingItemType);
-
-        return patientServiceAndProductRepository.findByServiceSourceAndSourceIdAndBillingItemType(
+        return patientServiceAndProductRepository.findAllByServiceSourceAndSourceIdAndBillingItemTypeOrderByIdAsc(
                 ServiceSource.DENTAL_PROCEDURE,
                 dentalProcedureId,
                 billingItemType
         );
     }
 
-    private void deleteBillingItemIfNotBilled(
-            Optional<PatientServiceAndProduct> billingItemOptional,
-            Long dentalProcedureId,
-            BillingItemTypes billingItemType
-    ) {
-        if (billingItemOptional.isEmpty()) {
-            LOG.debug("No billing item to delete. dentalProcedureId={}, billingItemType={}",
-                    dentalProcedureId, billingItemType);
-            return;
-        }
-
-        PatientServiceAndProduct billingItem = billingItemOptional.get();
-
-        if (Boolean.TRUE.equals(billingItem.getIsBilled())) {
-            LOG.warn("Billing item already billed. Skip delete. dentalProcedureId={}, billingItemId={}, billingItemType={}",
-                    dentalProcedureId, billingItem.getId(), billingItemType);
-            return;
-        }
-
-        patientServiceAndProductRepository.delete(billingItem);
-        patientServiceAndProductRepository.flush();
-
-        LOG.info("Billing item deleted. dentalProcedureId={}, billingItemId={}, billingItemType={}",
-                dentalProcedureId, billingItem.getId(), billingItemType);
+    private static boolean anyBilled(List<PatientServiceAndProduct> billingLines) {
+        return billingLines.stream().anyMatch(line -> Boolean.TRUE.equals(line.getIsBilled()));
     }
 
-    private String buildBillingNotesValue(String notesValue, String surface) {
+    private void deleteUnbilledLines(List<PatientServiceAndProduct> billingLines) {
+        List<PatientServiceAndProduct> unbilled = billingLines.stream()
+                .filter(line -> !Boolean.TRUE.equals(line.getIsBilled()))
+                .toList();
+        if (unbilled.isEmpty()) {
+            return;
+        }
+        patientServiceAndProductRepository.deleteAll(unbilled);
+        patientServiceAndProductRepository.flush();
+    }
+
+    private List<String> normalizeToothNumbers(List<String> toothNumbers, Patient patient) {
+        List<String> requested = toothNumbers == null
+                ? List.of()
+                : toothNumbers.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .distinct()
+                .toList();
+
+        if (requested.isEmpty()) {
+            throw new BadRequestAlertException(
+                    "At least one tooth number is required",
+                    "dentalProcedure",
+                    "toothNumbersRequired"
+            );
+        }
+
+        FdiToothNumber.Dentition dentition = FdiToothNumber.dentitionFor(
+                patient == null ? null : patient.getDateOfBirth()
+        );
+        List<String> normalized = new ArrayList<>();
+
+        for (String code : requested) {
+            FdiToothNumber tooth = FdiToothNumber.fromCode(code);
+            if (tooth == null || tooth.dentition() != dentition) {
+                throw new BadRequestAlertException(
+                        "Tooth " + code + " is not valid for this patient's age.",
+                        "dentalProcedure",
+                        "toothNumberNotAllowedForAge"
+                );
+            }
+            normalized.add(tooth.code());
+        }
+
+        return normalized;
+    }
+
+    private String formatToothNumbers(List<String> toothNumbers) {
+        if (toothNumbers == null || toothNumbers.isEmpty()) {
+            return "";
+        }
+
+        return toothNumbers.stream()
+                .map(tooth -> tooth.startsWith("Tooth") ? tooth.replaceFirst("^Tooth", "") : tooth)
+                .collect(Collectors.joining(", "));
+    }
+
+    private String buildBillingNotesValue(String notesValue, String surface, List<String> toothNumbers) {
         String notes = notesValue == null ? "" : notesValue.trim();
         String surfaceValue = surface == null ? "" : surface.trim();
+        String teeth = formatToothNumbers(toothNumbers);
+
+        if (!teeth.isBlank()) {
+            notes = notes.isBlank()
+                    ? "Teeth: " + teeth
+                    : notes + " | Teeth: " + teeth;
+        }
 
         if (!surfaceValue.isBlank()) {
             notes = notes.isBlank()
@@ -603,8 +743,6 @@ public class DentalProcedureService {
         Throwable root = getRootCause(e);
         String message = root != null ? root.getMessage() : e.getMessage();
         String msgLower = message != null ? message.toLowerCase() : "";
-
-        LOG.error("DB constraint violation while saving DentalProcedure. message={}", message, e);
 
         if (msgLower.contains("fk_dental_procedure_procedure")) {
             return new BadRequestAlertException(
@@ -635,5 +773,123 @@ public class DentalProcedureService {
                 "dentalProcedure",
                 "Database constraint violated while saving dental procedure"
         );
+    }
+
+    /**
+     * @return true when a billing line waits for pre-authorization
+     */
+    private boolean completeDentalBillingFlow(
+            PatientEncounter encounter,
+            List<PatientServiceAndProduct> items
+    ) {
+        boolean needsPreAuth = items.stream().anyMatch(item ->
+                item.getPreAuthorizationStatus() == PreAuthorizationStatus.PENDING_APPROVAL
+        );
+
+        if (needsPreAuth) {
+            LOG.info(
+                    "[DENTAL_PROCEDURE] Pre-auth required — submitting to Waseel. encounterId={}",
+                    encounter.getId()
+            );
+            try {
+                encounterPreAuthorizationSyncService.submitPendingPreAuthorizationOrThrow(
+                        encounter.getId()
+                );
+            } catch (BadRequestAlertException ex) {
+                throw mapPreAuthorizationFailure(ex);
+            }
+            return true;
+        }
+
+        for (PatientServiceAndProduct item : items) {
+            billDentalItem(item, encounter);
+        }
+
+        // Billing can hold a line for pre-approval (coverage contract or eligibility contract limit).
+        boolean held = items.stream().anyMatch(this::isHeldForPreAuthorization);
+        if (held) {
+            submitHeldLines(encounter);
+        }
+        return held;
+    }
+
+    /**
+     * A line held by the eligibility contract goes to Waseel now, in this transaction, so a failure
+     * blocks the save with its message instead of leaving the line waiting with no request.
+     * Local NPHIES holds already have their own request and are left as they are.
+     */
+    private void submitHeldLines(PatientEncounter encounter) {
+        try {
+            encounterPreAuthorizationSyncService.submitPendingPreAuthorizationOrThrow(encounter.getId());
+        } catch (BadRequestAlertException ex) {
+            throw mapPreAuthorizationFailure(ex);
+        }
+    }
+
+    private boolean isHeldForPreAuthorization(PatientServiceAndProduct item) {
+        return patientServiceAndProductRepository.findById(item.getId())
+                .map(saved -> saved.getPaymentStatus() == PaymentStatus.SKIPPED_PENDING_PRE_AUTH)
+                .orElse(false);
+    }
+
+    private void billDentalItem(
+            PatientServiceAndProduct item,
+            PatientEncounter encounter
+    ) {
+        if (item == null || item.getId() == null || encounter == null) {
+            return;
+        }
+
+        Long facilityId = encounter.getFacilityId();
+        if (facilityId == null) {
+            throw new BadRequestAlertException(
+                    "Encounter facility is required to bill dental item.",
+                    "dentalProcedure",
+                    "encounter.facility.required"
+            );
+        }
+
+        BillingOperationResult result = billingEngineService.onItemOrdered(
+                item.getId(),
+                facilityId,
+                "DENTAL-CREATE:" + item.getId()
+        );
+
+        LOG.info(
+                "[DENTAL_PROCEDURE] Billed item. pspId={} type={} processed={} message={}",
+                item.getId(),
+                item.getBillingItemType(),
+                result.processed(),
+                result.message()
+        );
+
+        if (!result.processed()) {
+            throw new BadRequestAlertException(
+                    result.message() == null
+                            ? "Dental billing rule did not match."
+                            : result.message(),
+                    "dentalProcedure",
+                    "billing.failed"
+            );
+        }
+    }
+
+    private BadRequestAlertException mapPreAuthorizationFailure(BadRequestAlertException ex) {
+        String errorKey = ex.getErrorKey() != null
+                ? ex.getErrorKey()
+                : "preAuthorization.failed";
+        String title = ex.getBody() != null && ex.getBody().getTitle() != null
+                ? ex.getBody().getTitle()
+                : ex.getMessage();
+
+        LOG.warn(
+                "[DENTAL_PROCEDURE] Pre-authorization blocked save. errorKey={} message={}",
+                errorKey,
+                title
+        );
+
+        BadRequestAlertException mapped = new BadRequestAlertException(title, "dentalProcedure", errorKey);
+        PreAuthorizationReadiness.carryMissingFields(ex, mapped);
+        return mapped;
     }
 }

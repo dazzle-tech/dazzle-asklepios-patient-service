@@ -1,11 +1,14 @@
 package com.dazzle.asklepios.domain;
 
 import com.dazzle.asklepios.domain.enumeration.DischargeType;
+import com.dazzle.asklepios.domain.enumeration.EncounterBillingStatus;
+import com.dazzle.asklepios.domain.enumeration.EncounterCancellationReason;
 import com.dazzle.asklepios.domain.enumeration.EncounterPriority;
 import com.dazzle.asklepios.domain.enumeration.EncounterReason;
+import com.dazzle.asklepios.domain.enumeration.EncounterStatus;
 import com.dazzle.asklepios.domain.enumeration.EncounterType;
 import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
-import com.dazzle.asklepios.domain.enumeration.EncounterStatus;
+import com.dazzle.asklepios.domain.enumeration.billing.BillingCoverageType;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -52,7 +55,14 @@ public class PatientEncounter extends AbstractAuditingEntity<Long> implements Se
     @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "encounters"})
     private Patient patient;
 
-    @Column(name = "encounter_number", nullable = false, unique = true, length = 50, updatable = false, insertable = false)
+    @Column(
+            name = "encounter_number",
+            nullable = false,
+            unique = true,
+            length = 50,
+            updatable = false,
+            insertable = false
+    )
     private String encounterNumber;
 
     @NotNull
@@ -84,7 +94,13 @@ public class PatientEncounter extends AbstractAuditingEntity<Long> implements Se
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "follow_up_encounter_id")
-    @JsonIgnoreProperties({"followUpEncounter", "patient", "appointment", "hibernateLazyInitializer", "handler"})
+    @JsonIgnoreProperties({
+            "followUpEncounter",
+            "patient",
+            "appointment",
+            "hibernateLazyInitializer",
+            "handler"
+    })
     private PatientEncounter followUpEncounter;
 
     @NotNull
@@ -98,17 +114,29 @@ public class PatientEncounter extends AbstractAuditingEntity<Long> implements Se
     @Column(name = "origin_name", length = 255)
     private String originName;
 
+    @Column(name = "promotion_name", length = 255)
+    private String promotionName;
+
+    @Column(name = "promotion_code", length = 255)
+    private String promotionCode;
+
     @Column(name = "notes", columnDefinition = "text")
     private String notes;
 
-    @Column(name = "department_daily_sequence_number", insertable = false, updatable = false)
+    @Column(
+            name = "department_daily_sequence_number",
+            insertable = false,
+            updatable = false
+    )
     private Integer departmentDailySequenceNumber;
 
     @Column(name = "encounter_date", updatable = false)
     private LocalDate encounterDate;
+
     @NotNull
-    @Column(name = "encounter_time", nullable = false)
+    @Column(name = "encounter_time", nullable = false, updatable = false)
     private LocalTime encounterTime;
+
     @NotNull
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 50)
@@ -132,52 +160,104 @@ public class PatientEncounter extends AbstractAuditingEntity<Long> implements Se
 
     @Column(name = "physical_examination_summery")
     private String physicalExaminationSummery;
+
+    @Column(name = "completed_by", length = 50)
+    private String completedBy;
+
+    @Column(name = "completed_at")
+    private Instant completedAt;
+
+    /*
+     * Cancellation
+     */
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cancellation_reason_type", length = 50)
+    private EncounterCancellationReason cancellationReasonType;
+
+    @Column(name = "cancellation_reason", columnDefinition = "text")
+    private String cancellationReason;
+
+    @Column(name = "cancelled_by", length = 50)
+    private String cancelledBy;
+
+    @Column(name = "cancelled_at")
+    private Instant cancelledAt;
+
+    /*
+     * Billing
+     */
+
+    @NotNull
+    @Enumerated(EnumType.STRING)
+    @Column(name = "billing_status", nullable = false, length = 50)
+    @Builder.Default
+    private EncounterBillingStatus billingStatus = EncounterBillingStatus.OPEN;
+
+    @Column(name = "financially_closed_at")
+    private Instant financiallyClosedAt;
+
+    @Column(name = "financially_closed_by", length = 50)
+    private String financiallyClosedBy;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "coverage_type", length = 50)
+    private BillingCoverageType coverageType;
+
+    @Column(name = "patient_insurance_id")
+    private Long patientInsuranceId;
+
     @Column(name = "history_of_present_illness")
     private String historyOfPresentIllness;
+
+    @Column(name = "investigation_not_performed_reason", columnDefinition = "text")
+    private String investigationNotPerformedReason;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "encounter_status")
     private EncounterStatus encounterStatus = EncounterStatus.OPEN;
 
+    @Column(name = "assigned_nurse_id")
+    private Long assignedNurseId;
+
 
     @PrePersist
     @PreUpdate
-
     private void syncEncounterStatus() {
 
         if (status != null) {
-
             this.encounterStatus = computeEncounterStatus(status);
-
         }
-
     }
 
-
     private EncounterStatus computeEncounterStatus(TreatmentStatus status) {
+
         if (status == null) {
             return EncounterStatus.OPEN;
         }
 
         return switch (status) {
+
             case NEW,
                  PENDING_PAYMENT,
                  WAITING_TRIAGE ->
                     EncounterStatus.OPEN;
 
             case TRIAGE_STARTED,
-                 DISCHARGED,
                  ASSIGNED_TO_BED,
                  ONGOING ->
                     EncounterStatus.IN_PROGRESS;
 
+            case COMPLETED,
+                 CLOSED,
+                 DISCHARGED ->
+                    EncounterStatus.CLOSED;
+
             case CANCELLED ->
                     EncounterStatus.CANCELLED;
 
-
-
             default ->
-                    this.encounterStatus;
+                    EncounterStatus.IN_PROGRESS;
         };
     }
 }

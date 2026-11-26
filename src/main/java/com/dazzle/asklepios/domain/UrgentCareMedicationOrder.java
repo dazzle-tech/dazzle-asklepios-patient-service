@@ -1,7 +1,10 @@
 package com.dazzle.asklepios.domain;
 
+import com.dazzle.asklepios.domain.enumeration.FrequencyList;
+import com.dazzle.asklepios.domain.enumeration.MedFrequency;
 import com.dazzle.asklepios.domain.enumeration.MedicationInstructionType;
 import com.dazzle.asklepios.domain.enumeration.MedicationOrderStatus;
+import com.dazzle.asklepios.domain.enumeration.Unit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -24,6 +27,8 @@ import lombok.Setter;
 import java.io.Serial;
 import java.io.Serializable;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 
 @Entity
 @Table(name = "urgent_care_medication_order")
@@ -41,6 +46,9 @@ public class UrgentCareMedicationOrder extends AbstractAuditingEntity implements
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    @Column(name = "order_group_id", nullable = false)
+    private Long orderGroupId;
 
     @NotNull
     @ManyToOne(fetch = FetchType.LAZY)
@@ -64,6 +72,7 @@ public class UrgentCareMedicationOrder extends AbstractAuditingEntity implements
     @Column(name = "instruction_text", columnDefinition = "text")
     private String instructionText;
 
+
     @Column(name = "dose")
     private Long dose;
 
@@ -73,8 +82,25 @@ public class UrgentCareMedicationOrder extends AbstractAuditingEntity implements
     @Column(name = "route", length = 100)
     private String route;
 
+    @Column(name = "frequency_number")
+    private Integer frequencyNumber;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "frequency_unit", length = 20)
+    private FrequencyList frequencyUnit;
+
+    @Column(name = "duration")
+    private Integer duration;
+
+    @Column(name = "start_time")
+    private LocalTime startTime;
+
+    @Enumerated(EnumType.STRING)
     @Column(name = "frequency", length = 100)
-    private String frequency;
+    private MedFrequency frequency;
+
+    @Column(name = "dose_time")
+    private LocalDateTime doseTime;
 
     @Column(name = "is_high_alert", nullable = false)
     private Boolean isHighAlert = false;
@@ -95,6 +121,9 @@ public class UrgentCareMedicationOrder extends AbstractAuditingEntity implements
 
     @Column(name = "administered_by", length = 50)
     private String administeredBy;
+
+    @Column(name="actual_administer_time")
+    private Instant actualAdministerTime;
 
     @Column(name = "double_checked_date")
     private Instant doubleCheckedDate;

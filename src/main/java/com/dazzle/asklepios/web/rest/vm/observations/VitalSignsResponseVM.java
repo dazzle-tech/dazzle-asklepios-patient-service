@@ -18,6 +18,12 @@ public class VitalSignsResponseVM {
 
     private Integer respiratoryRate;
 
+    private String fluidStatus;
+
+    private String edema;
+
+    private String urineOutput;
+
     private Integer bloodPressureSystolic;
 
     private Integer bloodPressureDiastolic;
@@ -26,4 +32,11 @@ public class VitalSignsResponseVM {
 
     private Instant createdAt;
 
+    private String createdBy;
+
+    private long encounterId;
+
+    private String encounterNumber;
+
+    private Boolean isActive;
 }

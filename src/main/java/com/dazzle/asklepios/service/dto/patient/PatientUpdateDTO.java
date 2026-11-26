@@ -54,21 +54,23 @@ public record PatientUpdateDTO(
         String homePhone,
         String workPhone,
 
-        @NotEmpty  @Email
+        @Email
         String email,
         Boolean receiveEmail,
         PreferredWayOfContact preferredWayOfContact,
 
-        String nativeLanguage,
+        String preferredLanguage,
         String emergencyContactName,
         String emergencyContactRelation,
         String emergencyContactPhone,
 
         String role,
+        @NotEmpty
         String maritalStatus,
         String nationality,
         String religion,
         String ethnicity,
+        @NotEmpty
         String occupation,
         String responsibleParty,
         String educationalLevel,
@@ -84,9 +86,12 @@ public record PatientUpdateDTO(
 
         @NotNull
         Boolean isCompletedPatient,
+        Boolean isCchiPatient,
+        String documentId,
         SecurityLevel securityAccessLevel,
         BloodGroup bloodGroup,
-        String patientConditions
+        String patientConditions,
+        Boolean isCitizen
 
 ) implements Serializable {
 

@@ -2,21 +2,29 @@ package com.dazzle.asklepios.web.rest;
 
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.service.PatientAuthenticationService;
+import com.dazzle.asklepios.service.PatientOtpAuthenticationService;
 import com.dazzle.asklepios.service.PatientService;
+import com.dazzle.asklepios.service.dto.patient.ExternalPatientCreateDTO;
 import com.dazzle.asklepios.service.dto.patient.FacilityPatientFilterDTO;
 import com.dazzle.asklepios.service.dto.patient.KeyAndPasswordDTO;
 import com.dazzle.asklepios.service.dto.patient.PatientConditionsDTO;
 import com.dazzle.asklepios.service.dto.patient.PatientCreateDTO;
 import com.dazzle.asklepios.service.dto.patient.PatientDuplicationLookupDTO;
 import com.dazzle.asklepios.service.dto.patient.PatientLoginDTO;
+import com.dazzle.asklepios.service.dto.patient.PatientPinDTO;
 import com.dazzle.asklepios.service.dto.patient.PatientUpdateDTO;
 import com.dazzle.asklepios.service.dto.patient.UnknownPatientCreateDTO;
+import com.dazzle.asklepios.service.dto.patientPortal.PatientOtpRequestDTO;
+import com.dazzle.asklepios.service.dto.patientPortal.PatientOtpVerifyDTO;
+import com.dazzle.asklepios.service.dto.patientPortal.PatientPortalLoginDTO;
 import com.dazzle.asklepios.web.rest.Helper.PaginationUtil;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import com.dazzle.asklepios.web.rest.errors.InvalidPasswordException;
 import com.dazzle.asklepios.web.rest.vm.patient.CreatePasswordKeyValidationVM;
 import com.dazzle.asklepios.web.rest.vm.patient.ManagedPatientVM;
 import com.dazzle.asklepios.web.rest.vm.patient.PatientBasicInformationResponseVM;
+import com.dazzle.asklepios.web.rest.vm.patient.PortalAppUpdateNotificationVM;
+import com.dazzle.asklepios.web.rest.vm.patientPortal.PatientPortalLoginVM;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import org.apache.commons.lang3.StringUtils;
@@ -68,17 +76,19 @@ public class PatientController {
     private final PatientAuthenticationService patientAuthenticationService;
 
     private final JwtEncoder jwtEncoder;
+    private final PatientOtpAuthenticationService patientOtpAuthenticationService;
 
-    @Value("${patient.security.authentication.jwt.token-validity-in-seconds:86400}")
+    @Value("${patient.security.authentication.jwt.token-validity-in-seconds:0}")
     private long tokenValidityInSeconds;
 
-    @Value("${patient.security.authentication.jwt.token-validity-in-seconds-for-remember-me:2592000}")
+    @Value("${patient.security.authentication.jwt.token-validity-in-seconds-for-remember-me:0}")
     private long tokenValidityInSecondsForRememberMe;
 
-    public PatientController(PatientService patientService, PatientAuthenticationService patientAuthenticationService, JwtEncoder jwtEncoder) {
+    public PatientController(PatientService patientService, PatientAuthenticationService patientAuthenticationService, JwtEncoder jwtEncoder, PatientOtpAuthenticationService patientOtpAuthenticationService) {
         this.patientService = patientService;
         this.patientAuthenticationService = patientAuthenticationService;
         this.jwtEncoder = jwtEncoder;
+        this.patientOtpAuthenticationService = patientOtpAuthenticationService;
     }
 
     @PostMapping
@@ -90,6 +100,23 @@ public class PatientController {
         }
 
         Patient created = patientService.create(patientDTO);
+        return ResponseEntity.created(URI.create("/api/patient/" + created.getId())).body(created);
+    }
+
+    /**
+     * Creates a patient and a primary document for a system caller.
+     * Authentication is the {@code X-Portal-Secret} header ({@code PATIENT_PORTAL_SECRET}),
+     * checked by {@link com.dazzle.asklepios.security.PatientPortalSecretFilter}, not a bearer token.
+     */
+    @PostMapping("/external")
+    public ResponseEntity<Patient> createPatientWithSecret(@Valid @RequestBody ExternalPatientCreateDTO patientDTO) {
+        LOG.debug("REST create Patient via secret key payload={}", patientDTO);
+
+        if (patientDTO == null) {
+            throw new BadRequestAlertException("Patient payload is required", "patient", "payload.required");
+        }
+
+        Patient created = patientService.createExternal(patientDTO);
         return ResponseEntity.created(URI.create("/api/patient/" + created.getId())).body(created);
     }
 
@@ -224,6 +251,16 @@ public class PatientController {
 
             @RequestParam(required = false) String patientName,
 
+            @RequestParam(required = false) String mrn,
+
+            @RequestParam(required = false) String primaryMobileNumber,
+
+            @RequestParam(required = false) String documentNumber,
+
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+            LocalDate dateOfBirth,
+
             @RequestParam(required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
             LocalDate registrationDateFrom,
@@ -239,6 +276,10 @@ public class PatientController {
 
         FacilityPatientFilterDTO filter = new FacilityPatientFilterDTO(
                 patientName,
+                mrn,
+                primaryMobileNumber,
+                documentNumber,
+                dateOfBirth,
                 registrationDateFrom,
                 registrationDateTo,
                 insuranceId
@@ -259,6 +300,7 @@ public class PatientController {
                 HttpStatus.OK
         );
     }
+
 
     @GetMapping("/by-date-of-birth/{date}")
     public ResponseEntity<List<Patient>> getByDateOfBirth(@PathVariable("date") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate dateOfBirth, @ParameterObject Pageable pageable) {
@@ -484,6 +526,15 @@ public class PatientController {
         return ResponseEntity.noContent().build();
     }
 
+    @PutMapping("/{id}/conditions")
+    public ResponseEntity<Patient> updatePatientConditions(
+            @PathVariable Long id,
+            @RequestBody PatientConditionsDTO dto
+    ) {
+        Patient updatedPatient = patientService.updatePatientConditions(id, dto);
+        return ResponseEntity.ok(updatedPatient);
+    }
+
     @GetMapping(value = "/create-patient-password/validate", produces = MediaType.APPLICATION_JSON_VALUE)
     public CreatePasswordKeyValidationVM validate(@RequestParam("key") String key) {
         return patientService.validateCreatePasswordKey(key);
@@ -503,6 +554,94 @@ public class PatientController {
 
         return new ResponseEntity<>(new JWTToken(jwt), headers, HttpStatus.OK);
 
+    }
+
+    @PutMapping("/{patientId}/pin")
+    public ResponseEntity<PatientPinDTO> setPin(
+            @PathVariable Long patientId,
+            @Valid @RequestBody PatientPinDTO request) {
+
+        return ResponseEntity.ok(
+                patientService.setPin(patientId, request)
+        );
+    }
+
+    @GetMapping("/{patientId}/pin")
+    public ResponseEntity<PatientPinDTO> getPin(
+            @PathVariable Long patientId) {
+
+        return ResponseEntity.ok(
+                patientService.getPin(patientId)
+        );
+    }
+
+    @PostMapping("/login-via-document-number")
+    public ResponseEntity<Patient> login(
+            @RequestBody PatientPortalLoginDTO request
+    ) {
+        Patient patient = patientService.loginPatientPortal(
+                request.primaryDocumentNumber(),
+                request.pin()
+        );
+
+        return ResponseEntity.ok(patient);
+    }
+
+    @PostMapping("/patient-portal/login")
+    public ResponseEntity<Patient> login(
+            @RequestParam String pin,
+            @RequestParam String documentNumber
+    ) {
+
+        return patientService
+                .findPatientByPinAndDocument(pin, documentNumber)
+                .map(ResponseEntity::ok)
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @PostMapping("/patient-portal/notify-app-update")
+    public ResponseEntity<PortalAppUpdateNotificationVM> notifyPortalPatientsToUpdateApp() {
+        LOG.debug("REST notify portal patients to update app version");
+        return ResponseEntity.ok(patientService.notifyPortalPatientsToUpdateAppVersion());
+    }
+
+    @PostMapping("/patient-portal/request-otp")
+    public ResponseEntity<Void> requestPatientOtp(
+            @Valid @RequestBody PatientOtpRequestDTO request
+    ) {
+        LOG.debug(
+                "REST request to send patient portal OTP for document number={}",
+                request.primaryDocumentNumber()
+        );
+
+        patientOtpAuthenticationService.requestOtp(request);
+
+        return ResponseEntity.ok().build();
+    }
+
+    @PostMapping("/patient-portal/verify-login-otp")
+    public ResponseEntity<PatientPortalLoginVM> verifyLoginOtp(
+            @RequestBody PatientOtpVerifyDTO request) {
+
+        Long patientId = patientOtpAuthenticationService.verifyOtp(request);
+
+        Authentication authentication =
+                patientAuthenticationService.authenticatePatient(patientId);
+
+        String jwt = createToken(authentication, true);
+
+        Patient patient = patientService.findById(patientId);
+
+        PatientPortalLoginVM response =
+                new PatientPortalLoginVM(
+                        patient.getId(),
+                        patient.getMedicalRecordNumber(),
+                        patient.getFirstName(),
+                        patient.getLastName(),
+                        jwt
+                );
+
+        return ResponseEntity.ok(response);
     }
 
     private static boolean isPasswordLengthInvalid(String password) {
@@ -540,6 +679,7 @@ public class PatientController {
                 JwtEncoderParameters.from(jwsHeader, claims.build())
         ).getTokenValue();
     }
+
     /**
      * Object to return as body in JWT Authentication.
      */

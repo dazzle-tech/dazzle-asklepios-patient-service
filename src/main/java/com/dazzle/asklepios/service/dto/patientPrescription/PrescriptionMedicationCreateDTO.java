@@ -6,6 +6,7 @@ import jakarta.validation.constraints.FutureOrPresent;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -14,18 +15,23 @@ public class PrescriptionMedicationCreateDTO {
 
     @NotNull public Long prescriptionHeaderId;
      public Long medicationsId;
+    public Long pharmaceuticalId;
     @NotNull public PrescriptionInstructionsType instructionsType;
     public String instructions;
-    public Long dose;
+    public BigDecimal dose;
     public String doesUnit;
     public String rout;
     public String frequency;
-    public Long  activeIngredientId;
+    @NotNull
+    public Long activeIngredientId;
+    public String otherMedicationName;
     public Boolean chronicMedication;
-    public Long duration;
+    public BigDecimal duration;
     public String durationType;
+    // When empty it is calculated from dose x frequency x duration.
+    public BigDecimal quantity;
 
-    public Long maximumDose;
+    public BigDecimal maximumDose;
     public Boolean allowedSubstitute;
 
     public String indicationManually;

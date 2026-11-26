@@ -9,6 +9,7 @@ import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.service.dto.patientDocuments.PatientDocumentCreateDTO;
 import com.dazzle.asklepios.service.dto.patientDocuments.PatientDocumentUpdateDTO;
 import com.dazzle.asklepios.service.dto.patientDocuments.PatientNoDocumentCreateDTO;
+import com.dazzle.asklepios.integration.waseel.service.CchiPatientLookupService;
 import com.dazzle.asklepios.service.helper.CountryHelper;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import com.dazzle.asklepios.web.rest.errors.NotFoundAlertException;
@@ -36,6 +37,7 @@ public class PatientDocumentService {
     private final PatientDocumentRepository patientDocumentRepository;
     private final PatientRepository patientRepository;
     private final CountryHelper countryHelper;
+    private final CchiPatientLookupService cchiPatientLookupService;
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -43,10 +45,12 @@ public class PatientDocumentService {
     public PatientDocumentService(
             PatientDocumentRepository patientDocumentRepository,
             PatientRepository patientRepository,
-            CountryHelper countryHelper) {
+            CountryHelper countryHelper,
+            CchiPatientLookupService cchiPatientLookupService) {
         this.patientDocumentRepository = patientDocumentRepository;
         this.patientRepository = patientRepository;
         this.countryHelper = countryHelper;
+        this.cchiPatientLookupService = cchiPatientLookupService;
     }
 
     public PatientDocument create(PatientDocumentCreateDTO dto) {
@@ -57,21 +61,28 @@ public class PatientDocumentService {
             validateDocumentNumber(dto.type(), countryName, dto.number());
         }
 
+        boolean isFirstDocument = !patientDocumentRepository.existsByPatientId(dto.patientId());
+
         PatientDocument entity = PatientDocument.builder()
                 .patient(refPatient(dto.patientId()))
                 .countryId(dto.countryId())
                 .type(dto.type())
                 .number(dto.number())
-                .isPrimary(Boolean.TRUE.equals(dto.isPrimary()))
+                .isPrimary(isFirstDocument)
                 .build();
 
         try {
             PatientDocument saved = patientDocumentRepository.saveAndFlush(entity);
+            syncPatientDocumentId(saved);
+            setCitizenTrueIfSaudiNationalId(saved);
+
             LOG.info(
-                    "Successfully created PatientDocument id={} for patientId={}",
+                    "Successfully created PatientDocument id={} for patientId={} isPrimary={}",
                     saved.getId(),
-                    dto.patientId()
+                    dto.patientId(),
+                    saved.getIsPrimary()
             );
+
             return saved;
 
         } catch (DataIntegrityViolationException | JpaSystemException ex) {
@@ -122,10 +133,11 @@ public class PatientDocumentService {
         existing.setCountryId(dto.countryId());
         existing.setType(dto.type());
         existing.setNumber(dto.number());
-        existing.setIsPrimary(Boolean.TRUE.equals(dto.isPrimary()));
 
         try {
             PatientDocument updated = patientDocumentRepository.saveAndFlush(existing);
+            syncPatientDocumentId(updated);
+            setCitizenTrueIfSaudiNationalId(updated);
             LOG.info("Successfully updated PatientDocument id={}", updated.getId());
             return updated;
 
@@ -153,15 +165,63 @@ public class PatientDocumentService {
 
     public boolean delete(Long id) {
         LOG.info("[DELETE] Request to delete PatientDocument id={}", id);
+
         try {
-            patientDocumentRepository.deleteById(id);
+            PatientDocument document = patientDocumentRepository.findById(id)
+                    .orElseThrow(() -> new NotFoundAlertException(
+                            "PatientDocument not found with id " + id,
+                            "patientDocument",
+                            "notfound"
+                    ));
+
+            if (Boolean.TRUE.equals(document.getIsPrimary())) {
+                throw new BadRequestAlertException(
+                        "The primary document cannot be deleted.",
+                        "patientDocument",
+                        "primary.cannot.delete"
+                );
+            }
+
+            patientDocumentRepository.delete(document);
+
             LOG.info("Successfully deleted PatientDocument id={}", id);
             return true;
+
+        } catch (BadRequestAlertException | NotFoundAlertException ex) {
+            throw ex;
 
         } catch (Exception ex) {
             LOG.error("Error deleting PatientDocument id={}", id, ex);
             return false;
         }
+    }
+
+
+    /**
+     * Saudi Arabia + NATIONAL_ID + trimmed number starting with "1" → set isCitizen=true.
+     * Non-matching documents leave Citizen unchanged. Never clears Citizen.
+     */
+    public void setCitizenTrueIfSaudiNationalId(PatientDocument document) {
+        if (!matchesSaudiNationalIdCitizenRule(document)) {
+            return;
+        }
+
+        Patient patient = document.getPatient();
+        if (patient == null || patient.getId() == null) {
+            return;
+        }
+
+        if (Boolean.TRUE.equals(patient.getIsCitizen())) {
+            return;
+        }
+
+        patient.setIsCitizen(true);
+        patientRepository.saveAndFlush(patient);
+        LOG.info(
+                "[PATIENT_DOCUMENT] Set patient.isCitizen=true for patientId={} from Saudi NATIONAL_ID documentId={}",
+                patient.getId(),
+                document.getId()
+        );
     }
 
     // ─── Private Helpers ───────────────────────────────────────────────────────
@@ -189,7 +249,7 @@ public class PatientDocumentService {
                     );
                 }
             }
-            case IQAMA, BORDER_NUMBER -> {
+            case IQAMA -> {
                 if (!num.startsWith("2")) {
                     throw new BadRequestAlertException(
                             "Saudi " + type.name() + " number must start with 2.",
@@ -253,6 +313,47 @@ public class PatientDocumentService {
                 "Database constraint violated while saving patient document.",
                 "patientDocument",
                 "db.constraint"
+        );
+    }
+
+    private boolean matchesSaudiNationalIdCitizenRule(PatientDocument document) {
+        if (document == null || document.getCountryId() == null) {
+            return false;
+        }
+        if (document.getType() != DocumentType.NATIONAL_ID) {
+            return false;
+        }
+        String number = document.getNumber() == null ? "" : document.getNumber().trim();
+        if (!number.startsWith("1")) {
+            return false;
+        }
+        return countryHelper.getCountryName(document.getCountryId()) == CountryName.SAUDI_ARABIA;
+    }
+
+    private void syncPatientDocumentId(PatientDocument document) {
+        if (document == null || document.getPatient() == null) {
+            return;
+        }
+
+        String number = document.getNumber();
+        if (number == null || number.isBlank()) {
+            return;
+        }
+
+        Patient patient = document.getPatient();
+        if (patient.getDocumentId() != null && !patient.getDocumentId().isBlank()) {
+            return;
+        }
+
+        String normalizedDocumentId = number.trim();
+        cchiPatientLookupService.assertDocumentIdAvailableForPatient(patient, normalizedDocumentId);
+        patient.setDocumentId(normalizedDocumentId);
+        patientRepository.saveAndFlush(patient);
+        LOG.info(
+                "[PATIENT_DOCUMENT] Backfilled patient.documentId={} for patientId={} from documentId={}",
+                patient.getDocumentId(),
+                patient.getId(),
+                document.getId()
         );
     }
 }

@@ -14,6 +14,10 @@ public record DiagnosticTestSetupDTO(
         String internalCode,
         BigDecimal price,
         Currency currency,
-        Boolean isActive
+        Boolean isActive,
+        Long billingRuleId,
+        Long loincCodeId,
+        String loincCode,
+        String loincDescription
 ) {
 }

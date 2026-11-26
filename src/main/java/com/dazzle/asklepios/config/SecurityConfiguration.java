@@ -1,8 +1,9 @@
 package com.dazzle.asklepios.config;
 
+import com.dazzle.asklepios.security.AuthoritiesConstants;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import com.dazzle.asklepios.security.AuthoritiesConstants;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -12,10 +13,10 @@ import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthen
 import org.springframework.security.oauth2.server.resource.web.access.BearerTokenAccessDeniedHandler;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.servlet.util.matcher.MvcRequestMatcher;
-import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
 import org.springframework.web.servlet.handler.HandlerMappingIntrospector;
 
 import static org.springframework.security.config.Customizer.withDefaults;
+
 @Configuration
 @EnableMethodSecurity(securedEnabled = true)
 public class SecurityConfiguration {
@@ -36,6 +37,20 @@ public class SecurityConfiguration {
                         authz
 
                                 .requestMatchers(mvc.pattern("/setup/api/**")).permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/patient-satisfaction-survey/submit").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/patient-complaints/submit").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/patient-complaints/lookup-by-document").permitAll()
+                                .requestMatchers(HttpMethod.GET, "/api/patient/patient-complaints/form-lookups").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/patient-complaints/mobile/submit")
+                                    .hasAuthority(AuthoritiesConstants.PATIENT)
+                                .requestMatchers(HttpMethod.GET, "/api/patient/survey/form").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/survey/request-otp").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/survey/verify-otp").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/survey/submit").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/patient-portal/request-otp").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/patient-portal/verify-login-otp").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/external").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/patient/point-of-sale-transactions/webhook").permitAll()
                                 .requestMatchers(mvc.pattern("/api/admin/**")).hasAuthority(AuthoritiesConstants.ADMIN)
                                 .requestMatchers(mvc.pattern("/api/**")).authenticated()
                                 .requestMatchers(mvc.pattern("/appointment/**")).authenticated()

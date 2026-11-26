@@ -49,6 +49,15 @@ public class DiagnosticOrderTestReport extends AbstractAuditingEntity implements
     @Column(name = "report", columnDefinition = "text")
     private String report;
 
+    @Column(name = "radiologist_information", columnDefinition = "text")
+    private String radiologistInformation;
+
+    @Column(name = "critical_findings", columnDefinition = "text")
+    private String criticalFindings;
+
+    @Column(name = "radiologist_comments", columnDefinition = "text")
+    private String radiologistComments;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "severity", length = 50)
     private Severity severity;
@@ -89,6 +98,7 @@ public class DiagnosticOrderTestReport extends AbstractAuditingEntity implements
     @Enumerated(EnumType.STRING)
     @Column(name = "image_status", length = 50)
     private RadiologyImageStatus imageStatus;
+
 
     @Column(name = "accession_number", length = 100)
     private String accessionNumber;
