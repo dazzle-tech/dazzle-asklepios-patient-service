@@ -260,14 +260,14 @@ nahdi:
     sale-invoice-type: ${NAHDI_SALE_INVOICE_TYPE:SALE}
     return-invoice-type: ${NAHDI_RETURN_INVOICE_TYPE:RETURN}
 
-# Sends each newly registered patient to the partner hospital system (integration.partner.PartnerPatientSender).
-# Off by default; set enabled, base-url and api-key per environment.
+# Sends new and edited patients to the partner hospital system (integration.partner.PartnerPatientSender).
+# Off by default; on a server set PARTNER_ENABLED, PARTNER_BASE_URL and PARTNER_API_KEY.
+# The sending facility is the one the user is logged in to.
 application:
   integration:
     partner:
-      enabled: false
-      base-url:
-      register-path: /HISGateways/patient/register   # receives new and edited patients
-      coalesce-ms: 15000   # saves of one patient within 15 s (registration screen) go out as one message
-      api-key:
-      facility-name:
+      enabled: ${PARTNER_ENABLED:false}
+      base-url: ${PARTNER_BASE_URL:}
+      register-path: ${PARTNER_REGISTER_PATH:/HISGateways/patient/register}   # receives new and edited patients
+      api-key: ${PARTNER_API_KEY:}
+      coalesce-ms: ${PARTNER_COALESCE_MS:15000}   # saves of one patient within 15 s go out as one message

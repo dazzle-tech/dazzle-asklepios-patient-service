@@ -37,15 +37,12 @@ public class PartnerPatientMessageBuilder {
     public static final String PATIENT_UPDATED = "PATIENT_UPDATED";
     public static final String VERSION = "1.0";
 
-    private final PartnerProperties properties;
     public static final String OTHER_DETAILS = "otherDetails";
 
     private final ApLovValueRepository lovValues;
     private final CountryHelper countries;
 
-    public PartnerPatientMessageBuilder(PartnerProperties properties, ApLovValueRepository lovValues,
-                                        CountryHelper countries) {
-        this.properties = properties;
+    public PartnerPatientMessageBuilder(ApLovValueRepository lovValues, CountryHelper countries) {
         this.lovValues = lovValues;
         this.countries = countries;
     }
@@ -53,8 +50,11 @@ public class PartnerPatientMessageBuilder {
     /**
      * @param targetPatientId the patient's id in the partner system (from an earlier registration), or null
      *                        when the partner does not know the patient yet
+     * @param facilityId      facility the user was logged in to when saving, or null
+     * @param facilityName    its name, or null
      */
-    public Map<String, Object> build(PartnerPatientData data, String messageType, String targetPatientId) {
+    public Map<String, Object> build(PartnerPatientData data, String messageType, String targetPatientId,
+                                     Long facilityId, String facilityName) {
         Patient p = data.patient();
         Map<String, ApLovValue> lov = lookup(p.getNationality(), p.getPreferredLanguage(), p.getMaritalStatus(),
                 p.getReligion(), p.getEthnicity(), p.getOccupation(), p.getEducationalLevel(),
@@ -68,7 +68,8 @@ public class PartnerPatientMessageBuilder {
         message.put("sentAt", OffsetDateTime.now().toString());
         Map<String, Object> source = new LinkedHashMap<>();
         source.put("system", "ASK");
-        source.put("facilityName", properties.getFacilityName());
+        source.put("facilityId", facilityId);
+        source.put("facilityName", facilityName);
         message.put("source", source);
 
         Map<String, Object> patient = new LinkedHashMap<>();

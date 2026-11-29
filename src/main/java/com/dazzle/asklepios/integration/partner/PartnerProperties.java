@@ -5,7 +5,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Settings for sending new patients to the partner hospital system ({@code application.integration.partner.*}).
- * Off unless {@code enabled} is true and {@code base-url} is set.
+ * Off unless {@code enabled} is true and {@code base-url} is set. On a server they come from the PARTNER_*
+ * environment variables (see application.yml). The sending facility is not a setting: it is the facility the
+ * user is logged in to.
  */
 @Component
 @ConfigurationProperties(prefix = "application.integration.partner")
@@ -22,9 +24,6 @@ public class PartnerProperties {
 
     /** Shared key sent in the X-Api-Key header. */
     private String apiKey;
-
-    /** Name of the sending facility, shown to the partner. Optional. */
-    private String facilityName;
 
     /** Saves of one patient within this window are sent as one message (0 = send each save at once). */
     private long coalesceMs = 15000;
@@ -46,8 +45,6 @@ public class PartnerProperties {
     public void setRegisterPath(String registerPath) { this.registerPath = registerPath; }
     public String getApiKey() { return apiKey; }
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
-    public String getFacilityName() { return facilityName; }
-    public void setFacilityName(String facilityName) { this.facilityName = facilityName; }
     public int getConnectTimeoutMs() { return connectTimeoutMs; }
     public void setConnectTimeoutMs(int connectTimeoutMs) { this.connectTimeoutMs = connectTimeoutMs; }
     public int getReadTimeoutMs() { return readTimeoutMs; }

@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.integration.partner;
 
+import com.dazzle.asklepios.client.setup.FacilityClient;
 import com.dazzle.asklepios.client.setup.dto.CountryDTO;
 import com.dazzle.asklepios.domain.Address;
 import com.dazzle.asklepios.domain.AddressLocation;
@@ -68,6 +69,7 @@ class PartnerPatientSenderTest {
     private final Map<Long, PatientPartnerOutbox> outboxRows = new java.util.concurrent.ConcurrentHashMap<>();
     private final NextOfKinRepository kin = mock(NextOfKinRepository.class);
     private final CountryHelper countries = mock(CountryHelper.class);
+    private final FacilityClient facilities = mock(FacilityClient.class);
     private final Map<Long, PatientPartnerLink> savedLinks = new HashMap<>();
     private final ObjectMapper json = new ObjectMapper();
     private PartnerProperties properties;
@@ -93,7 +95,6 @@ class PartnerPatientSenderTest {
         properties.setEnabled(true);
         properties.setBaseUrl("http://127.0.0.1:" + partner.getAddress().getPort() + "/partner/");
         properties.setApiKey("test-key");
-        properties.setFacilityName("Test clinics");
         properties.setCoalesceMs(0);   // send each save at once; coalescing has its own test
 
         ObjectProvider<TaskExecutor> executor = mock(ObjectProvider.class);
@@ -117,9 +118,13 @@ class PartnerPatientSenderTest {
         // outbox kept in a map, like the table
         org.mockito.Mockito.doAnswer(i -> {
             Long id = i.getArgument(0);
-            outboxRows.putIfAbsent(id, PatientPartnerOutbox.builder().patientId(id).build());
+            PatientPartnerOutbox row = outboxRows.computeIfAbsent(id, k -> PatientPartnerOutbox.builder().patientId(k).build());
+            if (i.getArgument(1) != null) {
+                row.setFacilityId(i.getArgument(1));
+                row.setFacilityName(i.getArgument(2));
+            }
             return null;
-        }).when(outbox).addIfMissing(any());
+        }).when(outbox).addOrTouch(any(), any(), any());
         org.mockito.Mockito.doAnswer(i -> outboxRows.remove(i.<Long>getArgument(0))).when(outbox).deleteByPatientId(any());
         when(outbox.findByPatientId(any())).thenAnswer(i -> Optional.ofNullable(outboxRows.get(i.<Long>getArgument(0))));
         when(outbox.findAllPatientIds()).thenAnswer(i -> List.copyOf(outboxRows.keySet()));
@@ -129,8 +134,8 @@ class PartnerPatientSenderTest {
             return row;
         });
 
-        sender = new PartnerPatientSender(properties, new PartnerPatientMessageBuilder(properties, lovValues, countries),
-                patients, documents, links, outbox, addresses, kin, json, executor, RestClient.builder());
+        sender = new PartnerPatientSender(properties, new PartnerPatientMessageBuilder(lovValues, countries),
+                patients, documents, links, outbox, addresses, kin, facilities, json, executor, RestClient.builder());
     }
 
     @AfterEach
@@ -340,6 +345,20 @@ class PartnerPatientSenderTest {
         assertThat(bodies).hasSize(1);
         assertThat(json.readTree(bodies.get(0)).path("patient").path("id").asLong()).isEqualTo(50001L);
         assertThat(outboxRows).isEmpty();
+    }
+
+    @Test
+    void sendsTheFacilityOfTheSave() throws Exception {
+        patient(false);
+        outboxRows.put(50001L, PatientPartnerOutbox.builder().patientId(50001L)
+                .facilityId(4012L).facilityName("Clinics - Main Branch").build());
+
+        sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
+
+        JsonNode source = json.readTree(bodies.get(0)).path("source");
+        assertThat(source.path("system").asText()).isEqualTo("ASK");
+        assertThat(source.path("facilityId").asLong()).isEqualTo(4012L);
+        assertThat(source.path("facilityName").asText()).isEqualTo("Clinics - Main Branch");
     }
 
     @Test

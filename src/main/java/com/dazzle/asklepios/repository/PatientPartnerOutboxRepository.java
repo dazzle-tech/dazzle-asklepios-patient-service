@@ -21,14 +21,19 @@ public interface PatientPartnerOutboxRepository extends JpaRepository<PatientPar
     List<Long> findAllPatientIds();
 
     /**
-     * Adds the patient if not there yet. Never fails on a row another save added at the same time, so it
-     * cannot break the save it runs in.
+     * Adds the patient if not there yet, else records the facility of this latest save (kept when unknown).
+     * Never fails on a row another save added at the same time, so it cannot break the save it runs in.
      */
     @Modifying
     @Transactional
-    @Query(value = "insert into patient_partner_outbox (patient_id, attempts, created_date) "
-            + "values (:patientId, 0, now()) on conflict (patient_id) do nothing", nativeQuery = true)
-    void addIfMissing(@Param("patientId") Long patientId);
+    @Query(value = "insert into patient_partner_outbox (patient_id, attempts, created_date, facility_id, facility_name) "
+            + "values (:patientId, 0, now(), :facilityId, :facilityName) "
+            + "on conflict (patient_id) do update set "
+            + "facility_id = coalesce(excluded.facility_id, patient_partner_outbox.facility_id), "
+            + "facility_name = coalesce(excluded.facility_name, patient_partner_outbox.facility_name)",
+            nativeQuery = true)
+    void addOrTouch(@Param("patientId") Long patientId, @Param("facilityId") Long facilityId,
+                    @Param("facilityName") String facilityName);
 
     @Modifying
     @Transactional

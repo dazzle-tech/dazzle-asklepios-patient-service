@@ -42,6 +42,13 @@ public class PatientPartnerOutbox implements Serializable {
     @Column(name = "last_attempt_at")
     private Instant lastAttemptAt;
 
+    /** Facility the user was logged in to at the latest save (from the token). */
+    @Column(name = "facility_id")
+    private Long facilityId;
+
+    @Column(name = "facility_name", length = 255)
+    private String facilityName;
+
     @Builder.Default
     @Column(name = "created_date", nullable = false, updatable = false)
     private Instant createdDate = Instant.now();

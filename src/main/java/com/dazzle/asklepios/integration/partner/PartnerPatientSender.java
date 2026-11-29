@@ -1,5 +1,7 @@
 package com.dazzle.asklepios.integration.partner;
 
+import com.dazzle.asklepios.client.setup.FacilityClient;
+import com.dazzle.asklepios.client.setup.dto.FacilityDTO;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientDocument;
 import com.dazzle.asklepios.domain.PatientPartnerLink;
@@ -10,6 +12,7 @@ import com.dazzle.asklepios.repository.PatientDocumentRepository;
 import com.dazzle.asklepios.repository.PatientPartnerLinkRepository;
 import com.dazzle.asklepios.repository.PatientPartnerOutboxRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
+import com.dazzle.asklepios.security.SecurityUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -84,13 +87,16 @@ public class PartnerPatientSender {
     private final Set<Long> planned = ConcurrentHashMap.newKeySet();
     /** One lock per patient, so that patient's sends run one after another. */
     private final Map<Long, Object> locks = new ConcurrentHashMap<>();
+    /** Facility names already read from setup-service. */
+    private final Map<Long, String> facilityNames = new ConcurrentHashMap<>();
+    private final FacilityClient facilityClient;
 
     public PartnerPatientSender(PartnerProperties properties, PartnerPatientMessageBuilder builder,
                                 PatientRepository patientRepository, PatientDocumentRepository documentRepository,
                                 PatientPartnerLinkRepository linkRepository,
                                 PatientPartnerOutboxRepository outboxRepository,
                                 AddressRepository addressRepository, NextOfKinRepository nextOfKinRepository,
-                                ObjectMapper objectMapper,
+                                FacilityClient facilityClient, ObjectMapper objectMapper,
                                 // Spring Boot's pool; taskScheduler is a TaskExecutor too, so name the one wanted
                                 @Qualifier("applicationTaskExecutor") ObjectProvider<TaskExecutor> executor,
                                 RestClient.Builder restClientBuilder) {
@@ -102,6 +108,7 @@ public class PartnerPatientSender {
         this.outboxRepository = outboxRepository;
         this.addressRepository = addressRepository;
         this.nextOfKinRepository = nextOfKinRepository;
+        this.facilityClient = facilityClient;
         this.objectMapper = objectMapper;
         this.executor = executor.getIfAvailable(() -> new SimpleAsyncTaskExecutor("partner-sender-"));
         this.restClientBuilder = restClientBuilder;
@@ -119,10 +126,33 @@ public class PartnerPatientSender {
         remember(event.patientId());
     }
 
+    /** Runs in the user's request, so the facility comes from the user's token. */
     private void remember(Long patientId) {
         if (properties.isActive() && patientId != null) {
-            outboxRepository.addIfMissing(patientId);
+            Long facilityId = SecurityUtils.getCurrentUserFacility().orElse(null);
+            outboxRepository.addOrTouch(patientId, facilityId, facilityName(facilityId));
         }
+    }
+
+    /** The facility's name from setup-service (needs the user's token); null if it cannot be read. */
+    private String facilityName(Long facilityId) {
+        if (facilityId == null) {
+            return null;
+        }
+        String known = facilityNames.get(facilityId);
+        if (known != null) {
+            return known;
+        }
+        try {
+            FacilityDTO facility = facilityClient.getFacility(facilityId);
+            if (facility != null && facility.name() != null) {
+                facilityNames.put(facilityId, facility.name());
+                return facility.name();
+            }
+        } catch (Exception e) {
+            LOG.warn("[PARTNER] could not read the name of facility {}: {}", facilityId, e.getMessage());
+        }
+        return null;
     }
 
     // ---- 2. after commit ---------------------------------------------------------------------------
@@ -196,7 +226,9 @@ public class PartnerPatientSender {
                 PartnerPatientData data = new PartnerPatientData(patient, primary, documents,
                         addressRepository.findFirstByPatientIdAndIsCurrentTrueOrderByIdDesc(patientId).orElse(null),
                         nextOfKinRepository.findByPatientId(patientId));
-                Map<String, Object> message = builder.build(data, type, targetPatientId);
+                PatientPartnerOutbox row = outboxRepository.findByPatientId(patientId).orElse(null);
+                Map<String, Object> message = builder.build(data, type, targetPatientId,
+                        row == null ? null : row.getFacilityId(), row == null ? null : row.getFacilityName());
 
                 String error = send(patientId, type, String.valueOf(message.get("messageId")),
                         objectMapper.writeValueAsString(message));
