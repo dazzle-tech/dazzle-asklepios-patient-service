@@ -260,12 +260,14 @@ nahdi:
     sale-invoice-type: ${NAHDI_SALE_INVOICE_TYPE:SALE}
     return-invoice-type: ${NAHDI_RETURN_INVOICE_TYPE:RETURN}
 
-# Sends each newly registered patient to the Apex hospital system (integration.apex.ApexPatientSender).
+# Sends each newly registered patient to the partner hospital system (integration.partner.PartnerPatientSender).
 # Off by default; set enabled, base-url and api-key per environment.
 application:
   integration:
-    apex:
+    partner:
       enabled: false
       base-url:
+      register-path: /HISGateways/patient/register   # receives new and edited patients
+      coalesce-ms: 15000   # saves of one patient within 15 s (registration screen) go out as one message
       api-key:
       facility-name:

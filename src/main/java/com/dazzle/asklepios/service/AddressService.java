@@ -1,6 +1,8 @@
 // AddressService.java
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.integration.partner.PatientUpdatedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import com.dazzle.asklepios.domain.Address;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.repository.AddressRepository;
@@ -28,10 +30,13 @@ public class AddressService {
 
     private final AddressRepository addressRepository;
     private final PatientRepository patientRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public AddressService(AddressRepository addressRepository, PatientRepository patientRepository) {
+    public AddressService(AddressRepository addressRepository, PatientRepository patientRepository,
+                          ApplicationEventPublisher eventPublisher) {
         this.addressRepository = addressRepository;
         this.patientRepository = patientRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional(readOnly = true)
@@ -78,6 +83,8 @@ public class AddressService {
 
             Address saved = addressRepository.saveAndFlush(entity);
             LOG.info("Successfully created Address id={} for patientId={}", saved.getId(), patientId);
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(patientId));
             return saved;
 
         } catch (DataIntegrityViolationException | JpaSystemException constraintException) {
@@ -115,6 +122,8 @@ public class AddressService {
 
             Address saved = addressRepository.saveAndFlush(existing);
             LOG.info("Successfully updated Address id={}", saved.getId());
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(saved.getPatient().getId()));
             return saved;
 
         } catch (DataIntegrityViolationException | JpaSystemException constraintException) {

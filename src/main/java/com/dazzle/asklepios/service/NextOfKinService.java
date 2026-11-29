@@ -1,5 +1,7 @@
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.integration.partner.PatientUpdatedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import com.dazzle.asklepios.domain.NextOfKin;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.repository.NextOfKinRepository;
@@ -23,10 +25,13 @@ public class NextOfKinService {
 
     private final NextOfKinRepository nextOfKinRepository;
     private final PatientRepository patientRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public NextOfKinService(NextOfKinRepository nextOfKinRepository, PatientRepository patientRepository) {
+    public NextOfKinService(NextOfKinRepository nextOfKinRepository, PatientRepository patientRepository,
+                            ApplicationEventPublisher eventPublisher) {
         this.nextOfKinRepository = nextOfKinRepository;
         this.patientRepository = patientRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     public NextOfKin create(NextOfKinCreateDTO dto) {
@@ -51,7 +56,10 @@ public class NextOfKinService {
                 .landlineNumber(dto.landlineNumber())
                 .build();
 
-        return nextOfKinRepository.save(nextOfKin);
+        NextOfKin saved = nextOfKinRepository.save(nextOfKin);
+        // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+        eventPublisher.publishEvent(new PatientUpdatedEvent(patient.getId()));
+        return saved;
     }
 
     public NextOfKin update(Long id,NextOfKinUpdateDTO dto) {
@@ -75,7 +83,10 @@ public class NextOfKinService {
         existing.setInternationalNumber(dto.internationalNumber());
         existing.setLandlineNumber(dto.landlineNumber());
 
-        return nextOfKinRepository.save(existing);
+        NextOfKin saved = nextOfKinRepository.save(existing);
+        // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+        eventPublisher.publishEvent(new PatientUpdatedEvent(saved.getPatient().getId()));
+        return saved;
     }
 
     @Transactional(readOnly = true)
@@ -86,6 +97,11 @@ public class NextOfKinService {
 
     public void delete(Long id) {
         LOG.debug("Request to delete NextOfKin id={}", id);
+        Long patientId = nextOfKinRepository.findById(id).map(k -> k.getPatient().getId()).orElse(null);
         nextOfKinRepository.deleteById(id);
+        if (patientId != null) {
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(patientId));
+        }
     }
 }

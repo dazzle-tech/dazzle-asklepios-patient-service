@@ -29,10 +29,10 @@ waseel:
 application:
   asklepios-application-url: http://localhost:3100//#
   integration:
-    apex:
-      enabled: false   # true = send new patients to the Apex simulator in Demo Hub (port 8097)
-      base-url: http://localhost:8097/apex
-      api-key: demo-apex-key
+    partner:
+      enabled: false   # true = send patients to a local stand-in for the partner endpoint on port 8097
+      base-url: http://localhost:8097/partner
+      api-key: demo-partner-key
       facility-name: Local clinics
   pos:
     nami:

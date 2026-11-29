@@ -1,5 +1,7 @@
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.integration.partner.PatientUpdatedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientDocument;
 import com.dazzle.asklepios.domain.enumeration.CountryName;
@@ -38,6 +40,7 @@ public class PatientDocumentService {
     private final PatientRepository patientRepository;
     private final CountryHelper countryHelper;
     private final CchiPatientLookupService cchiPatientLookupService;
+    private final ApplicationEventPublisher eventPublisher;
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -46,7 +49,9 @@ public class PatientDocumentService {
             PatientDocumentRepository patientDocumentRepository,
             PatientRepository patientRepository,
             CountryHelper countryHelper,
-            CchiPatientLookupService cchiPatientLookupService) {
+            CchiPatientLookupService cchiPatientLookupService,
+            ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
         this.patientDocumentRepository = patientDocumentRepository;
         this.patientRepository = patientRepository;
         this.countryHelper = countryHelper;
@@ -75,6 +80,8 @@ public class PatientDocumentService {
             PatientDocument saved = patientDocumentRepository.saveAndFlush(entity);
             syncPatientDocumentId(saved);
             setCitizenTrueIfSaudiNationalId(saved);
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(saved.getPatient().getId()));
 
             LOG.info(
                     "Successfully created PatientDocument id={} for patientId={} isPrimary={}",
@@ -102,6 +109,8 @@ public class PatientDocumentService {
 
         try {
             PatientDocument saved = patientDocumentRepository.saveAndFlush(entity);
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(dto.patientId()));
             LOG.info(
                     "Successfully created NO_DOCUMENT PatientDocument id={} for patientId={}",
                     saved.getId(),
@@ -138,6 +147,8 @@ public class PatientDocumentService {
             PatientDocument updated = patientDocumentRepository.saveAndFlush(existing);
             syncPatientDocumentId(updated);
             setCitizenTrueIfSaudiNationalId(updated);
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(updated.getPatient().getId()));
             LOG.info("Successfully updated PatientDocument id={}", updated.getId());
             return updated;
 
@@ -183,6 +194,8 @@ public class PatientDocumentService {
             }
 
             patientDocumentRepository.delete(document);
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(document.getPatient().getId()));
 
             LOG.info("Successfully deleted PatientDocument id={}", id);
             return true;

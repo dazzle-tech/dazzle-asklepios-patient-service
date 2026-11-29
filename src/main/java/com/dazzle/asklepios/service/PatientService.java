@@ -1,6 +1,7 @@
 package com.dazzle.asklepios.service;
 
-import com.dazzle.asklepios.integration.apex.PatientRegisteredEvent;
+import com.dazzle.asklepios.integration.partner.PatientRegisteredEvent;
+import com.dazzle.asklepios.integration.partner.PatientUpdatedEvent;
 import com.dazzle.asklepios.client.notification.dto.NotificationResolvedRecipientDTO;
 import com.dazzle.asklepios.client.setup.SystemConfigurationClient;
 import com.dazzle.asklepios.client.setup.dto.PayorDTO;
@@ -187,7 +188,7 @@ public class PatientService {
             Patient createdPatient = patientRepository.saveAndFlush(entity);
 
             sendPatientWelcomeNotification(createdPatient);
-            // Sent to Apex after the transaction commits (integration.apex.ApexPatientSender).
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
             // createExternal (mobile app) calls this method and adds the document in the same transaction.
             eventPublisher.publishEvent(new PatientRegisteredEvent(createdPatient.getId()));
 
@@ -339,6 +340,8 @@ public class PatientService {
 
         try {
             Patient updatedPatient = patientRepository.saveAndFlush(existing);
+            // Sent to the partner hospital system after the transaction commits (integration.partner.PartnerPatientSender).
+            eventPublisher.publishEvent(new PatientUpdatedEvent(updatedPatient.getId()));
 
             LOG.info(
                     "Successfully updated patient id={} medicalRecordNumber={}",
