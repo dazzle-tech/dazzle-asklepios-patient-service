@@ -90,7 +90,7 @@ public class PatientInsuranceController {
 
         return ResponseEntity.ok(updated);
     }
-
+    
     @GetMapping("/insurances/patient/{patientId}")
     public ResponseEntity<List<PatientInsurance>> getInsurancesByPatient(
             @PathVariable Long patientId,

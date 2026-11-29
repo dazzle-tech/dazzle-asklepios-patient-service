@@ -62,8 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
-import com.dazzle.asklepios.domain.PatientInsurance;
-import com.dazzle.asklepios.service.dto.patient.FacilityPatientFilterDTO;
+
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
 
 @Service
@@ -1120,7 +1119,6 @@ public class PatientService {
 
         return patient.getId() != null ? String.valueOf(patient.getId()) : "";
     }
-    @Transactional
 
     private String normalizeDocumentId(String documentId) {
         if (documentId == null) {

@@ -268,7 +268,7 @@ public class EmergencyTriageService {
         String login = SecurityUtils.getCurrentUserLogin().orElse(null);
         PractitionerDTO practitionerDTO = null;
         if(triage.getEncounter().getPractitionerId()!=null){
-            practitionerDTO = practitionerHelper.getPractitioner(triage.getEncounter().getPractitionerId());
+             practitionerDTO = practitionerHelper.getPractitioner(triage.getEncounter().getPractitionerId());
         }
         FacilityDTO facilityDTO= facilityHelper.getFacility(triage.getEncounter().getFacilityId());
         DepartmentDTO department = departmentHelper.getDepartment(triage.getEncounter().getDepartmentId());
