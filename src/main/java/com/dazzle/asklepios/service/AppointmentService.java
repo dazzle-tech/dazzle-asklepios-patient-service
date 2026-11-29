@@ -48,6 +48,7 @@ import com.dazzle.asklepios.service.dto.appointment.AppointmentTransferMappingDT
 import com.dazzle.asklepios.service.dto.appointment.BulkAppointmentRescheduleDTO;
 import com.dazzle.asklepios.service.dto.appointment.BulkAppointmentTransferDTO;
 import com.dazzle.asklepios.service.dto.appointment.DiagnosticTestAppointmentRescheduleDTO;
+import com.dazzle.asklepios.service.dto.appointment.DiagnosticWalkInDTO;
 import com.dazzle.asklepios.service.dto.availabilityGenerationBatch.CancelUpcomingAvailableSlotsDTO;
 import com.dazzle.asklepios.service.dto.medicalsheets.diagnosticorders.DiagnosticOrderCreateDTO;
 import com.dazzle.asklepios.service.dto.medicalsheets.diagnosticorders.DiagnosticOrderTestCreateDTO;
@@ -70,6 +71,7 @@ import com.dazzle.asklepios.web.rest.vm.appointment.AppointmentTransferVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkAppointmentRescheduleResponseVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkAppointmentTransferResponseVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkReschedulePreviewVM;
+import com.dazzle.asklepios.web.rest.vm.appointment.DiagnosticWalkInVisitVM;
 import com.dazzle.asklepios.web.rest.vm.availabilityGenerationBatch.CancelUpcomingAvailableSlotsResponseVM;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
@@ -92,6 +94,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -109,6 +112,9 @@ public class AppointmentService {
     private final AppointmentLogRepository appointmentLogRepository;
 
     private static final String ENTITY_NAME = "Appointment";
+    private static final String WALK_IN_LAB = "LAB";
+    private static final String WALK_IN_RAD = "RAD";
+    private static final int WALK_IN_DEFAULT_DURATION_MINUTES = 15;
 
     private static final String SYSTEM_CANCEL_REASON = "cancel appointment from reschedule";
     private static final String SYSTEM_RESCHEDULE_REASON = "rescheduled due to availability change ";
@@ -908,6 +914,139 @@ public class AppointmentService {
         );
 
         return new AppointmentQuickAppointmentResponseVM(quickAppointment, encounter);
+    }
+
+    /**
+     * Walk-in diagnostic visit: the patient arrived to do lab / radiology tests now.
+     * Tests are split by type; each type gets its own quick appointment + CLINIC encounter in the
+     * facility default lab / rad department, then one order is created and submitted per visit
+     * (same as the check-in flow of a booked diagnostic test appointment).
+     */
+    @Transactional
+    public List<DiagnosticWalkInVisitVM> createDiagnosticWalkIn(DiagnosticWalkInDTO dto) {
+        LOG.info("[DIAGNOSTIC WALK-IN] facilityId={}, patientId={}, practitionerId={}, tests={}",
+                dto.facilityId(), dto.patientId(), dto.practitionerId(), dto.testIds());
+
+        Patient patient = patientRepository.findById(dto.patientId())
+                .orElseThrow(() -> new BadRequestAlertException("Patient not found", "patient", "idnotfound"));
+
+        FacilityDTO facility = facilityHelper.getFacility(dto.facilityId());
+
+        Map<String, List<DiagnosticTestSetupDTO>> testsByVisitType = new LinkedHashMap<>();
+        for (Long testId : new LinkedHashSet<>(dto.testIds())) {
+            if (testId == null) {
+                continue;
+            }
+            DiagnosticTestSetupDTO test = diagnosticTestHelper.getDiagnosticTest(testId);
+            if (test == null) {
+                throw new BadRequestAlertException("Diagnostic test not found with id: " + testId, "DiagnosticTest", "notfound");
+            }
+            if (Boolean.FALSE.equals(test.isActive())) {
+                throw new BadRequestAlertException("Diagnostic test is inactive: " + test.name(), "DiagnosticTest", "inactive");
+            }
+            String visitType = test.type() == TestType.RADIOLOGY ? WALK_IN_RAD : WALK_IN_LAB;
+            testsByVisitType.computeIfAbsent(visitType, k -> new ArrayList<>()).add(test);
+        }
+
+        if (testsByVisitType.isEmpty()) {
+            throw new BadRequestAlertException("At least one test is required", ENTITY_NAME, "tests.required");
+        }
+
+        // Validate every needed default department before creating anything.
+        Map<String, DepartmentDTO> departmentByVisitType = new LinkedHashMap<>();
+        for (String visitType : testsByVisitType.keySet()) {
+            Long departmentId = WALK_IN_RAD.equals(visitType)
+                    ? facility.defaultRadDepartmentId()
+                    : facility.defaultLabDepartmentId();
+            if (departmentId == null) {
+                throw new BadRequestAlertException(
+                        WALK_IN_RAD.equals(visitType)
+                                ? "No default radiology department is configured for this facility"
+                                : "No default laboratory department is configured for this facility",
+                        "facility",
+                        WALK_IN_RAD.equals(visitType) ? "defaultRadDepartment.required" : "defaultLabDepartment.required"
+                );
+            }
+            departmentByVisitType.put(visitType, departmentHelper.getDepartment(departmentId));
+        }
+
+        EncounterPriority priority = dto.priority() != null ? dto.priority() : EncounterPriority.NORMAL;
+        List<DiagnosticWalkInVisitVM> visits = new ArrayList<>();
+
+        for (Map.Entry<String, List<DiagnosticTestSetupDTO>> entry : testsByVisitType.entrySet()) {
+            String visitType = entry.getKey();
+            List<DiagnosticTestSetupDTO> tests = entry.getValue();
+            DepartmentDTO department = departmentByVisitType.get(visitType);
+
+            int durationMinutes = department.defaultDurationMinutes() != null && department.defaultDurationMinutes() > 0
+                    ? department.defaultDurationMinutes()
+                    : WALK_IN_DEFAULT_DURATION_MINUTES;
+            Instant start = Instant.now();
+
+            Appointment appointment = new Appointment();
+            appointment.setFacilityId(dto.facilityId());
+            appointment.setDepartmentId(department.id());
+            appointment.setResourceType(TemplateType.DEPARTMENT);
+            appointment.setResourceId(department.id());
+            appointment.setPatient(patient);
+            appointment.setStartDatetime(start);
+            appointment.setEndDatetime(start.plusSeconds(durationMinutes * 60L));
+            appointment.setDefaultPractitionerId(dto.practitionerId());
+            appointment.setBookingMode(BookingMode.QUICK);
+            appointment.setStatus(AppointmentStatus.CHECKED_IN);
+            appointment.setPriority(priority);
+            appointment.setRequireConfirmation(true);
+            appointment.setNote(dto.note());
+            appointment.setService(EncounterReason.DIAGNOSTIC_TEST);
+            appointment.setCapacityIndex(1);
+            Appointment savedAppointment = appointmentRepository.save(appointment);
+
+            PatientEncounter encounter = createEncounter(savedAppointment, EncounterType.CLINIC, null, null);
+            encounter = patientEncounterService.startEncounter(encounter.getId());
+
+            boolean isRad = WALK_IN_RAD.equals(visitType);
+            DiagnosticOrder order = diagnosticOrderService.create(new DiagnosticOrderCreateDTO(
+                    patient.getId(),
+                    encounter.getId(),
+                    Boolean.TRUE.equals(dto.isUrgent()),
+                    isRad ? null : DiagnosticStatus.NEW,
+                    isRad ? DiagnosticStatus.NEW : null,
+                    department.id(),
+                    dto.facilityId()
+            ));
+
+            for (DiagnosticTestSetupDTO test : tests) {
+                diagnosticOrderTestService.create(new DiagnosticOrderTestCreateDTO(
+                        order.getId(),
+                        test.id(),
+                        department.id(),
+                        null,
+                        dto.note(),
+                        test.type(),
+                        null,
+                        null
+                ));
+            }
+            diagnosticOrderService.submit(order, currentUsername());
+
+            notifyAppointmentEvent(savedAppointment, NotificationCode.QUICK_APPOINTMENT_CREATED, Map.of("quick_appointment", true));
+            recordAppointmentActivity(savedAppointment, encounter.getId(), PatientActivityType.APPOINTMENT_SCHEDULED, "Appointment scheduled");
+            recordAppointmentActivity(savedAppointment, encounter.getId(), PatientActivityType.PATIENT_CHECK_IN_FOLLOW_UP, "Patient checked in");
+
+            visits.add(new DiagnosticWalkInVisitVM(
+                    visitType,
+                    department.id(),
+                    department.name(),
+                    savedAppointment.getId(),
+                    encounter.getId(),
+                    encounter.getEncounterNumber(),
+                    order.getId(),
+                    order.getOrderNumber(),
+                    tests.stream().map(DiagnosticTestSetupDTO::id).toList()
+            ));
+        }
+
+        return visits;
     }
 
     public Page<Appointment> getAppointmentByAvailabilityGenerationBatch(Long availabilityGenerationId, Pageable pageable) {
@@ -2362,6 +2501,15 @@ public class AppointmentService {
             String promotionName,
             String promotionCode
     ) {
+        return createEncounter(savedAppointment, department.encounterType(), promotionName, promotionCode);
+    }
+
+    private PatientEncounter createEncounter(
+            Appointment savedAppointment,
+            EncounterType encounterType,
+            String promotionName,
+            String promotionCode
+    ) {
 
         PatientEncounterCreateDTO encounterCreateDTO =
                 new PatientEncounterCreateDTO(
@@ -2377,7 +2525,7 @@ public class AppointmentService {
 
                         savedAppointment.getId(),
 
-                        department.encounterType(),
+                        encounterType,
 
                         savedAppointment.getService(),
 
