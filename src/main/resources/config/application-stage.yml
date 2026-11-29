@@ -27,9 +27,11 @@ pacs:
 
 # Demo: no Waseel (eligibility, pre-authorization, claims). Values are plain (no ${...}) so server
 # environment variables cannot switch it back on.
+# base-url must NOT be empty: an empty Feign url makes Spring look for a load balancer and the service
+# does not start. 127.0.0.1:9 goes nowhere, so every Waseel call fails at once without leaving the server.
 waseel:
   api:
-    base-url: ""
+    base-url: http://127.0.0.1:9
     username: ""
     password: ""
     provider-id: ""
@@ -66,10 +68,10 @@ nahdi:
 application:
   asklepios-application-url: http://asklepios.nereuscloud.de//#
 
-  # Demo: no Nami point-of-sale terminals
+  # Demo: no Nami point-of-sale terminals (127.0.0.1:9 goes nowhere; an empty url breaks the clients)
   pos:
     nami:
-      base-url: ""
+      base-url: http://127.0.0.1:9
       client-id: ""
       client-secret: ""
       purchase-endpoint: /api/payments/performTransaction
