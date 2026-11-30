@@ -377,14 +377,15 @@ class PartnerPatientSenderTest {
     @Test
     void sendsTheFacilityOfTheSave() throws Exception {
         patient(false);
+        // Ask's facility (7), not the partner facility Ask logs in with (4012)
         outboxRows.put(50001L, PatientPartnerOutbox.builder().patientId(50001L)
-                .facilityId(4012L).facilityName("Clinics - Main Branch").build());
+                .facilityId(7L).facilityName("Clinics - Main Branch").build());
 
         sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
 
         JsonNode source = json.readTree(bodies.get(0)).path("source");
         assertThat(source.path("system").asText()).isEqualTo("ASK");
-        assertThat(source.path("facilityId").asLong()).isEqualTo(4012L);
+        assertThat(source.path("facilityId").asLong()).isEqualTo(7L);
         assertThat(source.path("facilityName").asText()).isEqualTo("Clinics - Main Branch");
     }
 

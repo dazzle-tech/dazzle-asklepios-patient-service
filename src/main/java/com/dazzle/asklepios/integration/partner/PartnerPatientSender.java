@@ -227,14 +227,9 @@ public class PartnerPatientSender {
                         addressRepository.findFirstByPatientIdAndIsCurrentTrueOrderByIdDesc(patientId).orElse(null),
                         nextOfKinRepository.findByPatientId(patientId));
                 PatientPartnerOutbox row = outboxRepository.findByPatientId(patientId).orElse(null);
-                // For now the partner only accepts its own facility id: send the one Ask logs in with (4012),
-                // with the name of the Ask facility the user saved in. A per-facility mapping may come later.
-                Long facilityId = partnerFacilityId();
-                if (facilityId == null && row != null) {
-                    facilityId = row.getFacilityId();
-                }
+                // Ask's own facility (the one the user saved in); the partner maps it on its side.
                 Map<String, Object> message = builder.build(data, type, targetPatientId,
-                        facilityId, row == null ? null : row.getFacilityName());
+                        row == null ? null : row.getFacilityId(), row == null ? null : row.getFacilityName());
 
                 String error = send(patientId, type, String.valueOf(message.get("messageId")),
                         objectMapper.writeValueAsString(message));
@@ -457,16 +452,6 @@ public class PartnerPatientSender {
             } else if (names.size() < 80) {
                 names.add(name);
             }
-        }
-    }
-
-    /** The partner's facility id Ask logs in with ({@code auth-facility-id}), or null when not a number. */
-    private Long partnerFacilityId() {
-        String id = properties.getAuthFacilityId();
-        try {
-            return id == null || id.isBlank() ? null : Long.valueOf(id.trim());
-        } catch (NumberFormatException e) {
-            return null;
         }
     }
 
