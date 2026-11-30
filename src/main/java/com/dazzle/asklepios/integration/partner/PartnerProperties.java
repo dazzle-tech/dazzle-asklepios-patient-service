@@ -8,6 +8,9 @@ import org.springframework.stereotype.Component;
  * Off unless {@code enabled} is true and {@code base-url} is set. On a server they come from the PARTNER_*
  * environment variables (see application.yml). The sending facility is not a setting: it is the facility the
  * user is logged in to.
+ *
+ * Before sending, Ask logs in to the partner ({@code auth-path}, with Ask's account there) and sends the token
+ * it gets in {@code token-header}; the token is kept until shortly before it expires.
  */
 @Component
 @ConfigurationProperties(prefix = "application.integration.partner")
@@ -22,8 +25,20 @@ public class PartnerProperties {
     /** Path that receives both new and edited patients. */
     private String registerPath = "/HISGateways/patient/register";
 
-    /** Shared key sent in the X-Api-Key header. */
-    private String apiKey;
+    /** Partner's login; answers with the token sent on every message. */
+    private String authPath = "/HISGateways/auth/oauth";
+
+    /** Ask's account at the partner: facilityID, userName, password of the login body. */
+    private String authFacilityId;
+    private String authUsername;
+    private String authPassword;
+
+    /** Header that carries the token, and any text before it (the partner wants the bare token). */
+    private String tokenHeader = "Authorization";
+    private String tokenPrefix = "";
+
+    /** How long a token is kept when the login answer does not say (expires_in). */
+    private long tokenTtlSeconds = 1800;
 
     /** Saves of one patient within this window are sent as one message (0 = send each save at once). */
     private long coalesceMs = 15000;
@@ -35,6 +50,11 @@ public class PartnerProperties {
         return enabled && baseUrl != null && !baseUrl.isBlank();
     }
 
+    /** False = no login: messages go without a token. */
+    public boolean isLoginConfigured() {
+        return authUsername != null && !authUsername.isBlank();
+    }
+
     public long getCoalesceMs() { return coalesceMs; }
     public void setCoalesceMs(long coalesceMs) { this.coalesceMs = coalesceMs; }
     public boolean isEnabled() { return enabled; }
@@ -43,8 +63,20 @@ public class PartnerProperties {
     public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
     public String getRegisterPath() { return registerPath; }
     public void setRegisterPath(String registerPath) { this.registerPath = registerPath; }
-    public String getApiKey() { return apiKey; }
-    public void setApiKey(String apiKey) { this.apiKey = apiKey; }
+    public String getAuthPath() { return authPath; }
+    public void setAuthPath(String authPath) { this.authPath = authPath; }
+    public String getAuthFacilityId() { return authFacilityId; }
+    public void setAuthFacilityId(String authFacilityId) { this.authFacilityId = authFacilityId; }
+    public String getAuthUsername() { return authUsername; }
+    public void setAuthUsername(String authUsername) { this.authUsername = authUsername; }
+    public String getAuthPassword() { return authPassword; }
+    public void setAuthPassword(String authPassword) { this.authPassword = authPassword; }
+    public String getTokenHeader() { return tokenHeader; }
+    public void setTokenHeader(String tokenHeader) { this.tokenHeader = tokenHeader; }
+    public String getTokenPrefix() { return tokenPrefix == null ? "" : tokenPrefix; }
+    public void setTokenPrefix(String tokenPrefix) { this.tokenPrefix = tokenPrefix; }
+    public long getTokenTtlSeconds() { return tokenTtlSeconds; }
+    public void setTokenTtlSeconds(long tokenTtlSeconds) { this.tokenTtlSeconds = tokenTtlSeconds; }
     public int getConnectTimeoutMs() { return connectTimeoutMs; }
     public void setConnectTimeoutMs(int connectTimeoutMs) { this.connectTimeoutMs = connectTimeoutMs; }
     public int getReadTimeoutMs() { return readTimeoutMs; }

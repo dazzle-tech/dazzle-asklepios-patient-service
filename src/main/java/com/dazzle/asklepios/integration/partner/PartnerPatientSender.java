@@ -267,13 +267,15 @@ public class PartnerPatientSender {
     /** Posts one message and logs the outcome. Returns null when accepted, else the reason. Never throws. */
     String send(Long patientId, String messageType, String messageId, String body) {
         try {
-            ResponseEntity<String> response = client().post()
-                    .uri(properties.getRegisterPath())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .header("X-Api-Key", properties.getApiKey() == null ? "" : properties.getApiKey())
-                    .body(body)
-                    .retrieve()
-                    .toEntity(String.class);
+            ResponseEntity<String> response;
+            try {
+                response = post(body, token(false));
+            } catch (RestClientResponseException e) {
+                if (e.getStatusCode().value() != 401 || !properties.isLoginConfigured()) {
+                    throw e;
+                }
+                response = post(body, token(true));   // token expired early: log in again once
+            }
             JsonNode answer = parse(response.getBody());
             if (answer != null && answer.path("success").asBoolean(false)) {
                 LOG.info("[PARTNER] {} patientId={} accepted: partnerPatientId={} registrationNumber={} message={}",
@@ -287,6 +289,10 @@ public class PartnerPatientSender {
                     + " message=" + (answer == null ? shorten(response.getBody()) : text(answer, "message"));
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
             return reason;
+        } catch (LoginFailedException e) {
+            String reason = "login failed: " + e.getMessage();
+            LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
+            return reason;
         } catch (RestClientResponseException e) {
             String reason = "rejected: HTTP " + e.getStatusCode().value() + " " + shorten(e.getResponseBodyAsString());
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
@@ -295,6 +301,97 @@ public class PartnerPatientSender {
             String reason = "partner not reachable: " + e.getMessage();
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
             return reason;
+        }
+    }
+
+    private ResponseEntity<String> post(String body, String token) {
+        RestClient.RequestBodySpec request = client().post()
+                .uri(properties.getRegisterPath())
+                .contentType(MediaType.APPLICATION_JSON);
+        if (token != null) {
+            request = request.header(properties.getTokenHeader(), properties.getTokenPrefix() + token);
+        }
+        return request.body(body).retrieve().toEntity(String.class);
+    }
+
+    // ---- login token -------------------------------------------------------------------------------
+
+    private String token;
+    private Instant tokenValidUntil = Instant.EPOCH;
+
+    /**
+     * The token from the partner's login ({@code auth-path}), kept until shortly before it expires.
+     * Null when no login is configured (messages then go without a token).
+     */
+    synchronized String token(boolean renew) {
+        if (!properties.isLoginConfigured()) {
+            return null;
+        }
+        if (!renew && token != null && Instant.now().isBefore(tokenValidUntil)) {
+            return token;
+        }
+        token = null;
+        String answer;
+        try {
+            Map<String, Object> login = new java.util.LinkedHashMap<>();
+            login.put("facilityID", properties.getAuthFacilityId());
+            login.put("userName", properties.getAuthUsername());
+            login.put("password", properties.getAuthPassword());
+            answer = client().post()
+                    .uri(properties.getAuthPath())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(objectMapper.writeValueAsString(login))
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            throw new LoginFailedException("HTTP " + e.getStatusCode().value() + " " + shorten(e.getResponseBodyAsString()));
+        } catch (Exception e) {
+            throw new LoginFailedException(e.getMessage());
+        }
+        String found = extractToken(answer);
+        if (found == null) {
+            throw new LoginFailedException("no token in the answer: " + shorten(answer));
+        }
+        JsonNode node = parse(answer);
+        long seconds = node != null && node.path("expires_in").canConvertToLong() && node.path("expires_in").asLong() > 0
+                ? node.path("expires_in").asLong()
+                : properties.getTokenTtlSeconds();
+        tokenValidUntil = Instant.now().plusSeconds(Math.max(30, seconds - 60));   // renew a minute early
+        token = found;
+        LOG.info("[PARTNER] logged in to the partner; token kept for about {} s", seconds);
+        return token;
+    }
+
+    /** Token from the login answer: a common field name (also under data/result), or the whole body as text. */
+    String extractToken(String answer) {
+        if (answer == null || answer.isBlank()) {
+            return null;
+        }
+        JsonNode node = parse(answer);
+        if (node == null) {
+            return answer.trim();   // plain-text token
+        }
+        if (node.isTextual()) {
+            return node.asText();
+        }
+        String[] names = {"access_token", "accessToken", "token", "Token", "jwt", "id_token"};
+        for (JsonNode candidate : new JsonNode[]{node, node.get("data"), node.get("Data"), node.get("result"), node.get("Result")}) {
+            if (candidate == null || !candidate.isObject()) {
+                continue;
+            }
+            for (String name : names) {
+                String value = text(candidate, name);
+                if (value != null && !value.isBlank()) {
+                    return value;
+                }
+            }
+        }
+        return null;
+    }
+
+    static class LoginFailedException extends RuntimeException {
+        LoginFailedException(String message) {
+            super(message);
         }
     }
 

@@ -32,7 +32,9 @@ application:
     partner:
       enabled: ${PARTNER_ENABLED:false}   # true = send to a local stand-in for the partner endpoint on port 8097
       base-url: ${PARTNER_BASE_URL:http://localhost:8097/partner}
-      api-key: ${PARTNER_API_KEY:demo-partner-key}
+      auth-facility-id: ${PARTNER_AUTH_FACILITY_ID:1}       # login to the local stand-in (any values work there)
+      auth-username: ${PARTNER_AUTH_USERNAME:demo}
+      auth-password: ${PARTNER_AUTH_PASSWORD:demo}
   pos:
     nami:
       base-url: https://mw-uat.namipay.com.sa

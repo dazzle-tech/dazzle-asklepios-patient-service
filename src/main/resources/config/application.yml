@@ -261,13 +261,19 @@ nahdi:
     return-invoice-type: ${NAHDI_RETURN_INVOICE_TYPE:RETURN}
 
 # Sends new and edited patients to the partner hospital system (integration.partner.PartnerPatientSender).
-# Off by default; on a server set PARTNER_ENABLED, PARTNER_BASE_URL and PARTNER_API_KEY.
-# The sending facility is the one the user is logged in to.
+# Off by default; on a server set PARTNER_ENABLED, PARTNER_BASE_URL and Ask's login at the partner
+# (PARTNER_AUTH_FACILITY_ID, PARTNER_AUTH_USERNAME, PARTNER_AUTH_PASSWORD). The token from the login goes in
+# the Authorization header of every message (bare token, no "Bearer"). The sending facility is the one the user is logged in to.
 application:
   integration:
     partner:
       enabled: ${PARTNER_ENABLED:false}
       base-url: ${PARTNER_BASE_URL:}
       register-path: ${PARTNER_REGISTER_PATH:/HISGateways/patient/register}   # receives new and edited patients
-      api-key: ${PARTNER_API_KEY:}
+      auth-path: ${PARTNER_AUTH_PATH:/HISGateways/auth/oauth}
+      auth-facility-id: ${PARTNER_AUTH_FACILITY_ID:}
+      auth-username: ${PARTNER_AUTH_USERNAME:}
+      auth-password: ${PARTNER_AUTH_PASSWORD:}
+      token-header: ${PARTNER_TOKEN_HEADER:Authorization}
+      token-prefix: "${PARTNER_TOKEN_PREFIX:}"   # empty: Authorization carries the bare token
       coalesce-ms: ${PARTNER_COALESCE_MS:15000}   # saves of one patient within 15 s go out as one message

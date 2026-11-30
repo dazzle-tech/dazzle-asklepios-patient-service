@@ -54,7 +54,10 @@ class PartnerPatientSenderTest {
 
     private HttpServer partner;
     private final List<String> bodies = new CopyOnWriteArrayList<>();   // written by the server thread
-    private final List<String> apiKeys = new CopyOnWriteArrayList<>();
+    private final List<String> authHeaders = new CopyOnWriteArrayList<>();
+    private final List<String> logins = new CopyOnWriteArrayList<>();
+    /** The token the stand-in accepts right now; null = it accepts none (forces a new login). */
+    private volatile String validToken;
     private int answerStatus = 200;
     private String answerBody = """
             {"success":true,"resultCode":0,"message":"Patient registered successfully.",
@@ -79,9 +82,26 @@ class PartnerPatientSenderTest {
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         partner = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        partner.createContext("/partner/HISGateways/auth/oauth", exchange -> {
+            logins.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            validToken = "tok-" + logins.size();
+            byte[] answer = ("{\"access_token\":\"" + validToken + "\",\"expires_in\":3600}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, answer.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(answer);
+            }
+        });
         partner.createContext("/partner/HISGateways/patient/register", exchange -> {
+            String auth = exchange.getRequestHeaders().getFirst("Authorization");
+            authHeaders.add(String.valueOf(auth));
+            if (validToken == null || !validToken.equals(auth)) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(401, -1);
+                exchange.close();
+                return;
+            }
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            apiKeys.add(exchange.getRequestHeaders().getFirst("X-Api-Key"));
             byte[] answer = answerBody.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(answerStatus, answer.length);
@@ -94,7 +114,9 @@ class PartnerPatientSenderTest {
         properties = new PartnerProperties();
         properties.setEnabled(true);
         properties.setBaseUrl("http://127.0.0.1:" + partner.getAddress().getPort() + "/partner/");
-        properties.setApiKey("test-key");
+        properties.setAuthFacilityId("4012");
+        properties.setAuthUsername("ask");
+        properties.setAuthPassword("secret");
         properties.setCoalesceMs(0);   // send each save at once; coalescing has its own test
 
         ObjectProvider<TaskExecutor> executor = mock(ObjectProvider.class);
@@ -171,7 +193,11 @@ class PartnerPatientSenderTest {
         sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
 
         assertThat(bodies).hasSize(1);
-        assertThat(apiKeys).containsExactly("test-key");
+        assertThat(authHeaders).containsExactly("tok-1");
+        JsonNode login = json.readTree(logins.get(0));
+        assertThat(login.path("facilityID").asText()).isEqualTo("4012");
+        assertThat(login.path("userName").asText()).isEqualTo("ask");
+        assertThat(login.path("password").asText()).isEqualTo("secret");
         JsonNode m = json.readTree(bodies.get(0));
         assertThat(m.path("messageType").asText()).isEqualTo("PATIENT_REGISTERED");
         assertThat(m.path("version").asText()).isEqualTo("1.0");
@@ -359,6 +385,42 @@ class PartnerPatientSenderTest {
         assertThat(source.path("system").asText()).isEqualTo("ASK");
         assertThat(source.path("facilityId").asLong()).isEqualTo(4012L);
         assertThat(source.path("facilityName").asText()).isEqualTo("Clinics - Main Branch");
+    }
+
+    @Test
+    void logsInOnceAndKeepsTheToken() {
+        patient(false);
+
+        sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
+        sender.onPatientUpdated(new PatientUpdatedEvent(50001L));
+
+        assertThat(bodies).hasSize(2);
+        assertThat(logins).hasSize(1);
+        assertThat(authHeaders).containsExactly("tok-1", "tok-1");
+    }
+
+    @Test
+    void logsInAgainWhenThePartnerNoLongerAcceptsTheToken() {
+        patient(false);
+        sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
+
+        validToken = "something-else";   // the partner dropped tok-1
+        sender.onPatientUpdated(new PatientUpdatedEvent(50001L));
+
+        assertThat(logins).hasSize(2);
+        assertThat(bodies).hasSize(2);
+        assertThat(authHeaders).containsExactly("tok-1", "tok-1", "tok-2");
+        assertThat(outboxRows).isEmpty();
+    }
+
+    @Test
+    void readsTheTokenFromCommonAnswerShapes() {
+        assertThat(sender.extractToken("{\"access_token\":\"a\"}")).isEqualTo("a");
+        assertThat(sender.extractToken("{\"token\":\"b\"}")).isEqualTo("b");
+        assertThat(sender.extractToken("{\"data\":{\"accessToken\":\"c\"}}")).isEqualTo("c");
+        assertThat(sender.extractToken("\"d\"")).isEqualTo("d");
+        assertThat(sender.extractToken("eyJhbGciOi.plain")).isEqualTo("eyJhbGciOi.plain");
+        assertThat(sender.extractToken("{\"success\":false}")).isNull();
     }
 
     @Test
