@@ -86,7 +86,7 @@ class PartnerPatientSenderTest {
             logins.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             validToken = "tok-" + logins.size();
             byte[] answer = ("{\"access_token\":\"" + validToken + "\",\"expires_in\":3600}").getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.getResponseHeaders().add("Content-Type", "application/octet-stream");   // as the real login answers
             exchange.sendResponseHeaders(200, answer.length);
             try (OutputStream out = exchange.getResponseBody()) {
                 out.write(answer);
@@ -213,7 +213,7 @@ class PartnerPatientSenderTest {
         assertThat(pt.path("primaryDocument").path("type").asText()).isEqualTo("NATIONAL_ID");
         assertThat(pt.path("primaryDocument").path("number").asText()).isEqualTo("1000000001");
         assertThat(pt.path("isCitizen").asBoolean()).isTrue();
-        assertThat(pt.path("nationality").path("code").asText()).isEqualTo("SAU");
+        assertThat(pt.path("nationality").path("code").asText()).isEqualTo("lov-sa");   // the LOV key
         assertThat(pt.path("nationality").path("display").asText()).isEqualTo("Saudi Arabia");
     }
 
@@ -292,7 +292,8 @@ class PartnerPatientSenderTest {
         assertThat(m.path("patient").path("primaryDocument").path("issuingCountry").path("code").asText()).isEqualTo("SAU");
         JsonNode d = m.path("otherDetails");
         assertThat(d.path("bloodGroup").asText()).isEqualTo("O_POSITIVE");
-        assertThat(d.path("maritalStatus").path("code").asText()).isEqualTo("SAU");
+        assertThat(d.path("maritalStatus").path("code").asText()).isEqualTo("lov-sa");
+        assertThat(d.path("maritalStatus").path("display").asText()).isEqualTo("Saudi Arabia");
         assertThat(d.path("address").path("district").path("code").asText()).isEqualTo("RIYADH");
         assertThat(d.path("address").path("area").path("code").asText()).isEqualTo("701");
         assertThat(d.path("address").path("area").path("display").asText()).isEqualTo("Al Malqa");
@@ -421,6 +422,15 @@ class PartnerPatientSenderTest {
         assertThat(sender.extractToken("\"d\"")).isEqualTo("d");
         assertThat(sender.extractToken("eyJhbGciOi.plain")).isEqualTo("eyJhbGciOi.plain");
         assertThat(sender.extractToken("{\"success\":false}")).isNull();
+        // the partner's login answers a session object: any field named like *token* is found
+        assertThat(sender.extractToken("{\"LoggedFacilityID\":\"4012\",\"LoggedUserDetails\":{\"UserToken\":\"e\"}}"))
+                .isEqualTo("e");
+        // the partner's real login answer: the token is SessionKey (set as token-field in application.yml)
+        properties.setTokenField("SessionKey");
+        assertThat(sender.extractToken("{\"LoggedFacilityID\":\"4012\",\"Identity\":{\"UserName\":\"admin\"},"
+                + "\"SessionKey\":\"a1-b2\",\"EncryptionDecryptionKey\":\"0.7\"}")).isEqualTo("a1-b2");
+        properties.setTokenField("Session.Key");
+        assertThat(sender.extractToken("{\"Session\":{\"Key\":\"f\"},\"token\":\"not-this\"}")).isEqualTo("f");
     }
 
     @Test
@@ -428,6 +438,19 @@ class PartnerPatientSenderTest {
         properties.setEnabled(false);
         sender.rememberRegistered(new PatientRegisteredEvent(50001L));
         assertThat(outboxRows).isEmpty();
+    }
+
+    @Test
+    void blankTextIsSentAsNull() throws Exception {
+        Patient p = patient(false);
+        p.setEmail("");                 // the partner rejects "" as an invalid e-mail
+        p.setSecondName(" ");
+
+        sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
+
+        JsonNode pt = json.readTree(bodies.get(0)).path("patient");
+        assertThat(pt.path("contact").path("email").isNull()).isTrue();
+        assertThat(pt.path("name").path("second").isNull()).isTrue();
     }
 
     @Test

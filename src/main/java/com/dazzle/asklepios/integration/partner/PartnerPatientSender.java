@@ -227,8 +227,14 @@ public class PartnerPatientSender {
                         addressRepository.findFirstByPatientIdAndIsCurrentTrueOrderByIdDesc(patientId).orElse(null),
                         nextOfKinRepository.findByPatientId(patientId));
                 PatientPartnerOutbox row = outboxRepository.findByPatientId(patientId).orElse(null);
+                // For now the partner only accepts its own facility id: send the one Ask logs in with (4012),
+                // with the name of the Ask facility the user saved in. A per-facility mapping may come later.
+                Long facilityId = partnerFacilityId();
+                if (facilityId == null && row != null) {
+                    facilityId = row.getFacilityId();
+                }
                 Map<String, Object> message = builder.build(data, type, targetPatientId,
-                        row == null ? null : row.getFacilityId(), row == null ? null : row.getFacilityName());
+                        facilityId, row == null ? null : row.getFacilityName());
 
                 String error = send(patientId, type, String.valueOf(message.get("messageId")),
                         objectMapper.writeValueAsString(message));
@@ -266,6 +272,10 @@ public class PartnerPatientSender {
 
     /** Posts one message and logs the outcome. Returns null when accepted, else the reason. Never throws. */
     String send(Long patientId, String messageType, String messageId, String body) {
+        if (properties.isLogPayload()) {
+            // local testing only: the message holds the patient's personal data
+            LOG.info("[PARTNER] {} patientId={} sending:\n{}", messageType, patientId, body);
+        }
         try {
             ResponseEntity<String> response;
             try {
@@ -311,7 +321,9 @@ public class PartnerPatientSender {
         if (token != null) {
             request = request.header(properties.getTokenHeader(), properties.getTokenPrefix() + token);
         }
-        return request.body(body).retrieve().toEntity(String.class);
+        // read as bytes: the partner may answer with any content type (e.g. application/octet-stream)
+        ResponseEntity<byte[]> raw = request.body(body).retrieve().toEntity(byte[].class);
+        return ResponseEntity.status(raw.getStatusCode()).headers(raw.getHeaders()).body(utf8(raw.getBody()));
     }
 
     // ---- login token -------------------------------------------------------------------------------
@@ -337,12 +349,13 @@ public class PartnerPatientSender {
             login.put("facilityID", properties.getAuthFacilityId());
             login.put("userName", properties.getAuthUsername());
             login.put("password", properties.getAuthPassword());
-            answer = client().post()
+            byte[] answerBytes = client().post()
                     .uri(properties.getAuthPath())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(objectMapper.writeValueAsString(login))
                     .retrieve()
-                    .body(String.class);
+                    .body(byte[].class);   // any content type; the login answers application/octet-stream
+            answer = utf8(answerBytes);
         } catch (RestClientResponseException e) {
             throw new LoginFailedException("HTTP " + e.getStatusCode().value() + " " + shorten(e.getResponseBodyAsString()));
         } catch (Exception e) {
@@ -350,7 +363,9 @@ public class PartnerPatientSender {
         }
         String found = extractToken(answer);
         if (found == null) {
-            throw new LoginFailedException("no token in the answer: " + shorten(answer));
+            // field names only: the answer holds session data that should not go to the log
+            throw new LoginFailedException("no token in the answer; its fields are " + fieldNames(answer)
+                    + " (set PARTNER_TOKEN_FIELD to the one that holds the token)");
         }
         JsonNode node = parse(answer);
         long seconds = node != null && node.path("expires_in").canConvertToLong() && node.path("expires_in").asLong() > 0
@@ -362,7 +377,10 @@ public class PartnerPatientSender {
         return token;
     }
 
-    /** Token from the login answer: a common field name (also under data/result), or the whole body as text. */
+    /**
+     * Token from the login answer: the configured {@code token-field} (a dotted path) if set; else a common field
+     * name (also under data/result); else any field whose name contains "token"; else the whole body as text.
+     */
     String extractToken(String answer) {
         if (answer == null || answer.isBlank()) {
             return null;
@@ -373,6 +391,14 @@ public class PartnerPatientSender {
         }
         if (node.isTextual()) {
             return node.asText();
+        }
+        String configured = properties.getTokenField();
+        if (configured != null && !configured.isBlank()) {
+            JsonNode at = node;
+            for (String part : configured.trim().split("\\.")) {
+                at = at == null ? null : at.get(part);
+            }
+            return at == null || at.isNull() || at.isContainerNode() || at.asText().isBlank() ? null : at.asText();
         }
         String[] names = {"access_token", "accessToken", "token", "Token", "jwt", "id_token"};
         for (JsonNode candidate : new JsonNode[]{node, node.get("data"), node.get("Data"), node.get("result"), node.get("Result")}) {
@@ -386,7 +412,66 @@ public class PartnerPatientSender {
                 }
             }
         }
+        return anyTokenField(node);
+    }
+
+    /** First text field, at any depth, whose name contains "token" (any case). */
+    private static String anyTokenField(JsonNode node) {
+        if (node == null || !node.isContainerNode()) {
+            return null;
+        }
+        if (node.isObject()) {
+            for (Map.Entry<String, JsonNode> e : node.properties()) {
+                JsonNode v = e.getValue();
+                if (e.getKey().toLowerCase(java.util.Locale.ROOT).contains("token") && v.isValueNode()
+                        && !v.isNull() && !v.asText().isBlank()) {
+                    return v.asText();
+                }
+            }
+        }
+        for (JsonNode child : node) {
+            String found = anyTokenField(child);
+            if (found != null) {
+                return found;
+            }
+        }
         return null;
+    }
+
+    /** The answer's field names (dotted for nested ones), without values. */
+    private String fieldNames(String answer) {
+        JsonNode node = parse(answer);
+        if (node == null || !node.isObject()) {
+            return "(not a JSON object)";
+        }
+        List<String> names = new java.util.ArrayList<>();
+        collectNames(node, "", names);
+        return names.toString();
+    }
+
+    private static void collectNames(JsonNode node, String prefix, List<String> names) {
+        for (Map.Entry<String, JsonNode> e : node.properties()) {
+            String name = prefix + e.getKey();
+            if (e.getValue().isObject() && names.size() < 80) {
+                collectNames(e.getValue(), name + ".", names);
+            } else if (names.size() < 80) {
+                names.add(name);
+            }
+        }
+    }
+
+    /** The partner's facility id Ask logs in with ({@code auth-facility-id}), or null when not a number. */
+    private Long partnerFacilityId() {
+        String id = properties.getAuthFacilityId();
+        try {
+            return id == null || id.isBlank() ? null : Long.valueOf(id.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String utf8(byte[] bytes) {
+        return bytes == null ? null : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     static class LoginFailedException extends RuntimeException {

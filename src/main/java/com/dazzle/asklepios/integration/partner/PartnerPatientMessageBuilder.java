@@ -28,7 +28,7 @@ import java.util.stream.Stream;
  * the basic data under "patient" and the demographic details under "otherDetails".
  *
  * Coded values Ask keeps as list-of-value keys (nationality, language, marital status, ...) are sent as
- * {"code": value code, "display": display text}, looked up in ap_lov_values.
+ * {"code": the LOV key, "display": display text from ap_lov_values}; the partner maps the keys to its own codes.
  */
 @Component
 public class PartnerPatientMessageBuilder {
@@ -88,9 +88,9 @@ public class PartnerPatientMessageBuilder {
         Map<String, Object> contact = new LinkedHashMap<>();
         contact.put("primaryMobile", international(p.getPrimaryMobileNumber()));
         contact.put("secondaryMobile", international(p.getSecondMobileNumber()));
-        contact.put("homePhone", p.getHomePhone());
-        contact.put("workPhone", p.getWorkPhone());
-        contact.put("email", p.getEmail());
+        contact.put("homePhone", blankToNull(p.getHomePhone()));
+        contact.put("workPhone", blankToNull(p.getWorkPhone()));
+        contact.put("email", blankToNull(p.getEmail()));   // the partner rejects "" as an invalid e-mail
         contact.put("preferredLanguage", coded(p.getPreferredLanguage(), lov));
         contact.put("preferredWayOfContact", p.getPreferredWayOfContact() == null ? null : p.getPreferredWayOfContact().name());
         contact.put("receiveSms", p.getReceiveSms());
@@ -236,17 +236,17 @@ public class PartnerPatientMessageBuilder {
         if (key == null || key.isBlank()) return null;
         ApLovValue v = lov.get(key);
         Map<String, Object> c = new LinkedHashMap<>();
-        c.put("code", v != null && v.getValueCode() != null ? v.getValueCode() : key);
+        c.put("code", key);   // the LOV key as stored on the patient; the partner maps it
         c.put("display", v == null ? null : v.getLovDisplayVale());
         return c;
     }
 
     private static Map<String, Object> name(String first, String second, String third, String last) {
         Map<String, Object> n = new LinkedHashMap<>();
-        n.put("first", first);
-        n.put("second", second);
-        n.put("third", third);
-        n.put("last", last);
+        n.put("first", blankToNull(first));
+        n.put("second", blankToNull(second));
+        n.put("third", blankToNull(third));
+        n.put("last", blankToNull(last));
         return n;
     }
 

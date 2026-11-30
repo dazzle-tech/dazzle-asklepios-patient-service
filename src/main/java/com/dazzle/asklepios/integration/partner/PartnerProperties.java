@@ -37,6 +37,9 @@ public class PartnerProperties {
     private String tokenHeader = "Authorization";
     private String tokenPrefix = "";
 
+    /** Field of the login answer that holds the token (dotted path); empty = found by common names. */
+    private String tokenField;
+
     /** How long a token is kept when the login answer does not say (expires_in). */
     private long tokenTtlSeconds = 1800;
 
@@ -45,6 +48,12 @@ public class PartnerProperties {
 
     private int connectTimeoutMs = 3000;
     private int readTimeoutMs = 10000;
+
+    /** true = write every message sent to the log (patient data; local testing only). */
+    private boolean logPayload = false;
+
+    public boolean isLogPayload() { return logPayload; }
+    public void setLogPayload(boolean logPayload) { this.logPayload = logPayload; }
 
     public boolean isActive() {
         return enabled && baseUrl != null && !baseUrl.isBlank();
@@ -75,6 +84,8 @@ public class PartnerProperties {
     public void setTokenHeader(String tokenHeader) { this.tokenHeader = tokenHeader; }
     public String getTokenPrefix() { return tokenPrefix == null ? "" : tokenPrefix; }
     public void setTokenPrefix(String tokenPrefix) { this.tokenPrefix = tokenPrefix; }
+    public String getTokenField() { return tokenField; }
+    public void setTokenField(String tokenField) { this.tokenField = tokenField; }
     public long getTokenTtlSeconds() { return tokenTtlSeconds; }
     public void setTokenTtlSeconds(long tokenTtlSeconds) { this.tokenTtlSeconds = tokenTtlSeconds; }
     public int getConnectTimeoutMs() { return connectTimeoutMs; }
