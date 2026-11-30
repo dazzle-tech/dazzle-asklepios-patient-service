@@ -32,6 +32,8 @@ public record ClaimTrackingResponse(
         WaseelClaimStatus waseelStatus,
         /** The Waseel status as Waseel writes it. */
         String waseelStatusLabel,
+        /** Why the claim was rejected or found invalid, as Waseel's disposition says; null otherwise. */
+        String insuranceStatusReason,
         ClaimStatus status,
         String outcome,
         String message,

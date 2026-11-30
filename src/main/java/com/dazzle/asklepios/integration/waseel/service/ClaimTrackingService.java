@@ -191,6 +191,7 @@ public class ClaimTrackingService {
                 e.getApprovedAmount(),
                 e.getWaseelStatus(),
                 WaseelClaimStatus.labelOf(e.getWaseelStatus()),
+                insuranceStatusReason(e),
                 e.getStatus(),
                 e.getOutcome(),
                 e.getMessage(),
@@ -244,6 +245,13 @@ public class ClaimTrackingService {
         } catch (Exception ex) {
             return List.of();
         }
+    }
+
+    /** The disposition kept on the claim when the payer rejected it or Waseel found it invalid. */
+    private String insuranceStatusReason(ClaimRequest claim) {
+        boolean explained = claim.getWaseelStatus() == WaseelClaimStatus.REJECTED
+                || claim.getWaseelStatus() == WaseelClaimStatus.INVALID;
+        return explained ? claim.getMessage() : null;
     }
 
     private String resolveStatusDescription(ClaimRequest claim) {

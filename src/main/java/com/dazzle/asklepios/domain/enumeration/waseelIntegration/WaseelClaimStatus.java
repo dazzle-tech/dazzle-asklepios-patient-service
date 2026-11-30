@@ -8,7 +8,7 @@ import java.util.Locale;
  * sends, shown as is to the user, and the claim status it leads to; a null claim status means the claim stays as it
  * is (still waiting, or not a decision).
  * <p>
- * Texts seen from Waseel: pended, Accepted, partial, approved, rejected. queued, cancelled and error are not
+ * Texts seen from Waseel: pended, Accepted, partial, approved, rejected, Invalid. queued, cancelled and error are not
  * confirmed yet; a different spelling still maps through the known variants.
  */
 public enum WaseelClaimStatus {
@@ -23,6 +23,8 @@ public enum WaseelClaimStatus {
     REJECTED("rejected", ClaimStatus.REJECTED),
     CANCELLED("cancelled", null),
     ERROR("error", null),
+    /** Waseel found the claim invalid and did not pass it to the payer for a decision. */
+    INVALID("Invalid", null),
     /** A status Waseel sent that is not listed here; it is logged so it can be added. */
     UNKNOWN("Unknown", null);
 

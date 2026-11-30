@@ -226,6 +226,8 @@ public class ClaimStatusRefreshService {
             claim.setStatus(ClaimStatus.REJECTED);
             claim.setOutcome("NOT_ACCEPTED");
             claim.setMessage(firstNonBlank(text(result.get("disposition")), "The payer rejected this claim."));
+        } else if (waseelStatus == WaseelClaimStatus.INVALID) {
+            claim.setMessage(firstNonBlank(text(result.get("disposition")), "Waseel found this claim invalid."));
         }
 
         BigDecimal approved = decimal(result.get("totalBenefit"));
