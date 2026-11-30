@@ -13,6 +13,7 @@ import com.dazzle.asklepios.domain.enumeration.billing.BillingChargeStatus;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingLedgerSourceChannel;
 import com.dazzle.asklepios.domain.enumeration.billing.ReservationReleaseReason;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
+import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationResolutionService;
 import com.dazzle.asklepios.repository.BillingChargeLineRepository;
 import com.dazzle.asklepios.repository.BillingChargeRepository;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
@@ -28,10 +29,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Re-spreads the visit max-limit pool over every active insurance line of an
@@ -195,6 +199,178 @@ public class BillingInsuranceShareRedistributionService {
                 patientInsuranceId,
                 requestId
         );
+    }
+
+    /**
+     * Posted lines sent for approval after they were posted (for example once a diagnosis made the
+     * coverage contract require approval) that already hold patient money, paid or reserved. The
+     * refresh after a decision skips such lines, so they are recalculated here with the same steps
+     * as the visit max-limit redistribution:
+     * <ul>
+     *     <li>Approved: nothing changes.</li>
+     *     <li>Rejected: the line moves to the patient.</li>
+     *     <li>Partial: insurance keeps the approved amount, the patient the rest.</li>
+     * </ul>
+     * The money already applied stays on the line up to the new patient share, so the patient owes
+     * only the difference; the line's charge is opened again for it. The visit max-limit pool is then
+     * re-spread, since a rejected line leaves it. A visit that is already invoiced is not changed.
+     *
+     * @return how many lines were recalculated
+     */
+    @Transactional(
+            propagation = Propagation.MANDATORY,
+            rollbackFor = Exception.class
+    )
+    public int recalculatePaidLinesAfterDecision(Long encounterId, String performedBy) {
+        if (encounterId == null || isInvoiced(encounterId)) {
+            return 0;
+        }
+
+        List<BillingChargeLine> decidedLines =
+                billingChargeLineRepository
+                        .findAllByEncounter_IdAndStatusNotInOrderByIdAsc(
+                                encounterId,
+                                List.of(
+                                        BillingChargeLineStatus.CANCELLED,
+                                        BillingChargeLineStatus.REVERSED
+                                )
+                        )
+                        .stream()
+                        .filter(this::needsRecalculationAfterDecision)
+                        .toList();
+
+        if (decidedLines.isEmpty()) {
+            return 0;
+        }
+
+        Map<Long, BillingCharge> charges = new LinkedHashMap<>();
+        Set<Long> insuranceIds = new LinkedHashSet<>();
+
+        for (BillingChargeLine line : decidedLines) {
+            PatientServiceAndProduct item = line.getPatientServiceProduct();
+            PatientInsurance insurance =
+                    patientInsuranceRepository
+                            .findById(item.getPatientInsuranceId())
+                            .orElse(null);
+            if (insurance == null) {
+                continue;
+            }
+
+            String reason = "Pre-authorization " + item.getPreAuthorizationStatus() + " on a posted line";
+            String requestId = "PREAUTH-DECISION:" + item.getPreAuthorizationRequestId()
+                    + ":" + line.getId() + ":" + item.getPreAuthorizationStatus();
+
+            BigDecimal walletReturned =
+                    reverseWalletAllocations(
+                            line,
+                            reason,
+                            performedBy,
+                            requestId
+                    );
+
+            BillingProcessingContext context =
+                    billingResponsibilityService
+                            .recalculateInsuranceResponsibility(
+                                    line,
+                                    insurancePatientShareCalculator.createVisitMaxLimitTracker(insurance),
+                                    reason
+                            );
+
+            billingReservationService
+                    .relinkActiveReservationsToPatientResponsibility(
+                            context
+                    );
+
+            billingReservationService
+                    .releaseExcessAfterRepricing(
+                            context,
+                            ReservationReleaseReason.AMOUNT_REDUCED,
+                            performedBy
+                    );
+
+            reallocateFromWallet(
+                    context,
+                    walletReturned,
+                    requestId
+            );
+
+            if (line.getCharge() != null) {
+                charges.putIfAbsent(
+                        line.getCharge().getId(),
+                        line.getCharge()
+                );
+            }
+            insuranceIds.add(insurance.getId());
+
+            LOG.info(
+                    "[PREAUTH_DECISION_RECALC] Paid posted line recalculated encounterId={} chargeLineId={} pspId={} status={} walletReturned={} patient={} insurance={}",
+                    encounterId,
+                    line.getId(),
+                    item.getId(),
+                    item.getPreAuthorizationStatus(),
+                    walletReturned,
+                    line.getPatientResponsibilityAmount(),
+                    line.getInsuranceResponsibilityAmount()
+            );
+        }
+
+        charges.values().forEach(charge ->
+                recalculateCharge(charge, decidedLines)
+        );
+
+        String poolRequestId = "PREAUTH-DECISION-POOL:" + encounterId + ":" + Instant.now().toEpochMilli();
+        insuranceIds.forEach(insuranceId ->
+                redistributeVisitMaxLimit(
+                        encounterId,
+                        insuranceId,
+                        "Pre-authorization decision on a posted line",
+                        performedBy,
+                        poolRequestId + ":" + insuranceId
+                )
+        );
+
+        return decidedLines.size();
+    }
+
+    /**
+     * A posted line that was sent for approval and whose split does not follow its decision yet:
+     * a rejection that insurance still pays, or a partial approval above the approved amount.
+     * Only lines the normal refresh skips: those holding patient money, or no longer open.
+     */
+    private boolean needsRecalculationAfterDecision(BillingChargeLine line) {
+        PatientServiceAndProduct item = line.getPatientServiceProduct();
+        if (item == null
+                || !Boolean.TRUE.equals(item.getIsBilled())
+                || item.getPreAuthorizationRequestId() == null
+                || item.getPatientInsuranceId() == null
+                || Boolean.TRUE.equals(item.getIsExempted())
+                || item.isUncoveredCashItem()) {
+            return false;
+        }
+
+        boolean holdsPatientMoney =
+                money(line.getAllocatedAmount()).signum() > 0
+                        || money(line.getReservedAmount()).signum() > 0;
+        if (!holdsPatientMoney && line.getStatus() == BillingChargeLineStatus.OPEN) {
+            return false;
+        }
+
+        BigDecimal insuranceShare = money(line.getInsuranceResponsibilityAmount());
+        if (PreAuthorizationResolutionService.isDeclinedByPayer(item)) {
+            return insuranceShare.signum() > 0;
+        }
+        if (PreAuthorizationResolutionService.isPartiallyApprovedLocally(item)) {
+            BigDecimal approved = billingResponsibilityService.partiallyApprovedInsuranceAmount(item);
+            return approved != null && insuranceShare.compareTo(money(approved)) > 0;
+        }
+        return false;
+    }
+
+    private boolean isInvoiced(Long encounterId) {
+        return patientEncounterRepository
+                .findById(encounterId)
+                .map(encounter -> encounter.getBillingStatus() == EncounterBillingStatus.INVOICED)
+                .orElse(false);
     }
 
     private boolean sharesVisitPool(

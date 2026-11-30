@@ -2,6 +2,7 @@ package com.dazzle.asklepios.integration.waseel.service;
 
 import com.dazzle.asklepios.domain.PreAuthorizationItem;
 import com.dazzle.asklepios.domain.PreAuthorizationRequest;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationRequestStatus;
 import com.dazzle.asklepios.integration.waseel.dto.PreAuthorizationTrackingItemResponse;
 import com.dazzle.asklepios.integration.waseel.dto.PreAuthorizationTrackingResponse;
 import com.dazzle.asklepios.repository.PreAuthorizationItemRepository;
@@ -52,6 +53,7 @@ public class PreAuthorizationTrackingService {
                 .toList();
 
         boolean cancelled = Boolean.TRUE.equals(e.getIsCancelled());
+        PreAuthorizationRequestStatus requestStatus = PreAuthorizationWaseelStatusMapper.mapRequestStatus(e);
         boolean searchCompleted = e.getSearchResponseJson() != null
                 && !e.getSearchResponseJson().isBlank();
         boolean canCommunicate = !cancelled
@@ -116,6 +118,8 @@ public class PreAuthorizationTrackingService {
 
                 e.getTotalNet(),
 
+                requestStatus,
+                requestStatus.description(),
                 resolveDisplayStatus(e),
                 e.getOutcome(),
                 e.getMessage(),

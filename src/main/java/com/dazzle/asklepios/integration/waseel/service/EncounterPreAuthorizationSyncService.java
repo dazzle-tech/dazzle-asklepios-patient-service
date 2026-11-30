@@ -8,8 +8,10 @@ import com.dazzle.asklepios.integration.waseel.event.EligibilityCheckSucceededEv
 import com.dazzle.asklepios.integration.waseel.event.EncounterPreAuthorizationSyncEvent;
 import com.dazzle.asklepios.repository.PatientServiceAndProductRepository;
 import com.dazzle.asklepios.service.CoverageApprovalRoutingService;
+import com.dazzle.asklepios.service.CoverageApprovalRoutingService.ApprovalRoute;
 import com.dazzle.asklepios.service.CoveragePreApprovalLimitService;
 import com.dazzle.asklepios.service.eligibility.EligibilityContractApprovalService;
+import com.dazzle.asklepios.service.event.EncounterDiagnosesChangedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -75,6 +77,19 @@ public class EncounterPreAuthorizationSyncService {
         doSyncEncounter(encounterId, coverageType);
     }
 
+    /**
+     * A diagnosis change can make the contract require pre-approval for any line of the visit,
+     * posted lines included: they are flagged and sent, then the unposted lines are synced as usual.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void syncAfterDiagnosesChanged(Long encounterId) {
+        int postedLinesForWaseel = coveragePreApprovalLimitService.flagPostedLinesForApproval(encounterId);
+        doSyncEncounter(encounterId, null);
+        if (postedLinesForWaseel > 0) {
+            submitPendingPreAuthorization(encounterId);
+        }
+    }
+
     private void doSyncEncounter(Long encounterId, BillingCoverageType coverageType) {
         if (encounterId == null) {
             return;
@@ -97,7 +112,8 @@ public class EncounterPreAuthorizationSyncService {
                                 encounterId
                         );
 
-        boolean localApproval = coverageApprovalRoutingService.encounterUsesLocalApproval(encounterId);
+        ApprovalRoute approvalRoute = coverageApprovalRoutingService.encounterRoute(encounterId);
+        boolean localApproval = approvalRoute == ApprovalRoute.LOCAL;
 
         List<PatientServiceAndProduct> items =
                 patientServiceAndProductRepository.findByEncounterId(encounterId);
@@ -149,6 +165,14 @@ public class EncounterPreAuthorizationSyncService {
             // The patient eligibility contract keeps a line held when it crosses a contract limit.
             if (!resolution.required() && !localApproval
                     && eligibilityContractApprovalService.requiresPreAuthorization(item, items)) {
+                resolution = PreAuthorizationResolutionService.Resolution.pendingApproval();
+            }
+
+            // A line billing held for Waseel on a coverage contract limit (after the Waseel online contract) stays held.
+            if (!resolution.required() && !localApproval
+                    && item.getPreAuthorizationStatus() == PreAuthorizationStatus.PENDING_APPROVAL
+                    && item.getPreAuthorizationRequestId() == null
+                    && coveragePreApprovalLimitService.requiresWaseelApproval(item)) {
                 resolution = PreAuthorizationResolutionService.Resolution.pendingApproval();
             }
 
@@ -271,8 +295,7 @@ public class EncounterPreAuthorizationSyncService {
                         PreAuthorizationStatus.PENDING_APPROVAL
                 )
                 .stream()
-                .anyMatch(item -> Boolean.FALSE.equals(item.getIsBilled())
-                        && item.getPaymentStatus() != PaymentStatus.CANCELLED);
+                .anyMatch(PreAuthorizationSubmissionService::waitsForWaseel);
     }
 
     /**
@@ -322,6 +345,34 @@ public class EncounterPreAuthorizationSyncService {
         );
 
         self.syncEncounter(event.encounterId(), event.coverageType());
+    }
+
+    /**
+     * Contract pre-approval can depend on the visit diagnoses, so a diagnosis change checks the
+     * visit lines again. Only visits under a NPHIES or HYBRID contract; Waseel-only visits are unchanged.
+     */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onEncounterDiagnosesChanged(EncounterDiagnosesChangedEvent event) {
+        if (event == null || event.encounterId() == null) {
+            return;
+        }
+        try {
+            if (coverageApprovalRoutingService.encounterRoute(event.encounterId()) == ApprovalRoute.WASEEL) {
+                return;
+            }
+            LOG.info(
+                    "[PREAUTH_SYNC] Visit diagnoses changed, checking contract pre-approval. encounterId={}",
+                    event.encounterId()
+            );
+            self.syncAfterDiagnosesChanged(event.encounterId());
+        } catch (RuntimeException ex) {
+            LOG.warn(
+                    "[PREAUTH_SYNC] Pre-approval check after a diagnosis change failed. encounterId={} reason={}",
+                    event.encounterId(),
+                    ex.getMessage(),
+                    ex
+            );
+        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)

@@ -302,6 +302,10 @@ public class InsurancePatientShareCalculator {
                 coverageContractShareService.usesNphiesApprovalCoverage(insurance, item);
 
         if (isWaseelCoverage(insurance) && !nphiesContractRules) {
+            if (coverageContractShareService.usesHybridApprovalCoverage(insurance, item)) {
+                return hybridSplit(insurance, item, serviceCategory, serviceSource, normalizedNet);
+            }
+
             Optional<InsuranceSplit> eligibilityContractSplit =
                     eligibilityContractSplit(insurance, item, normalizedNet);
             if (eligibilityContractSplit.isPresent()) {
@@ -401,6 +405,54 @@ public class InsurancePatientShareCalculator {
                 copayment.get().patientCopaymentPercentage(),
                 copayment.get().patientMaximumCopayment()
         ));
+    }
+
+    /**
+     * HYBRID contract: the Waseel online contract first (eligibility co-payment, then the
+     * benefit rules), then the coverage contract for whatever Waseel did not return.
+     */
+    private InsuranceSplit hybridSplit(
+            PatientInsurance insurance,
+            PatientServiceAndProduct item,
+            String serviceCategory,
+            ServiceSource serviceSource,
+            BigDecimal normalizedNet
+    ) {
+        InsuranceSplit waseelSplit = eligibilityContractSplit(insurance, item, normalizedNet)
+                .or(() -> benefitRuleSplit(insurance, serviceCategory, serviceSource, normalizedNet))
+                .orElse(null);
+        return coverageContractShareService
+                .calculateHybridSplit(insurance, item, normalizedNet, waseelSplit, hasWaseelCeiling(insurance, item))
+                // Neither Waseel nor the contract has a co-payment: report the missing Waseel rule as before.
+                .orElseGet(() -> calculateSplitFromRules(insurance, serviceCategory, serviceSource, normalizedNet));
+    }
+
+    /** True when the Waseel online contract returned a maximum benefit for the line scope. */
+    private boolean hasWaseelCeiling(PatientInsurance insurance, PatientServiceAndProduct item) {
+        return EligibilityContractRules.hasMaximumBenefit(
+                eligibilityContractReader.activeRules(insurance),
+                item,
+                insurance.getSiteEligibility()
+        );
+    }
+
+    /** Co-payment from the Waseel benefit rules, or empty when no complete rule matches the service. */
+    private Optional<InsuranceSplit> benefitRuleSplit(
+            PatientInsurance insurance,
+            String serviceCategory,
+            ServiceSource serviceSource,
+            BigDecimal normalizedNet
+    ) {
+        InsuranceBenefitRule rule = insuranceBenefitRuleService.resolveApplicableRule(
+                insurance,
+                serviceCategory,
+                serviceSource
+        );
+        if (rule == null
+                || (rule.patientCopaymentPercentage() == null && rule.patientMaximumCopayment() == null)) {
+            return Optional.empty();
+        }
+        return Optional.of(calculateSplitFromRules(insurance, serviceCategory, serviceSource, normalizedNet));
     }
 
     private BigDecimal billedNetOf(InsuranceSplit split, BigDecimal fallbackNet) {

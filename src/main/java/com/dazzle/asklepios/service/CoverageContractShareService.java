@@ -162,24 +162,101 @@ public class CoverageContractShareService {
         }
 
         BigDecimal billedNet = applyPriceDiscount(normalizedNet, resolved, false, false);
-        InsuranceSplit split = scaleSplit(existingSplit, normalizedNet, billedNet);
-        if (resolved.coverage() != null) {
-            BigDecimal coveredAmount = coveredAmount(insurance, item, billedNet, resolved.coverage());
-            BigDecimal insuranceShare = money(split.insuranceShare()).min(coveredAmount);
-            split = new InsuranceSplit(
-                    money(billedNet.subtract(insuranceShare)),
-                    insuranceShare
-            );
-            LOG.info(
-                    "[COVERAGE_CONTRACT] Capped Wasel insurance share with Coverages patientInsuranceId={} contractId={} covered={} patientShare={} insuranceShare={}",
-                    insurance.getId(),
-                    contractId(resolved),
-                    coveredAmount,
-                    split.patientShare(),
-                    split.insuranceShare()
-            );
-        }
+        InsuranceSplit split = capWithCoverages(
+                scaleSplit(existingSplit, normalizedNet, billedNet),
+                resolved,
+                insurance,
+                item,
+                billedNet
+        );
         return applyPeriodLimits(split, resolved, insurance, item, billedNet, false);
+    }
+
+    /**
+     * HYBRID contracts: every value is read from the Waseel online contract first, and the
+     * coverage contract fills in only what Waseel did not return.
+     * <ul>
+     *     <li>Co-payment: the Waseel split; the contract co-payment only when Waseel returned none.</li>
+     *     <li>Coverage ceiling: the Waseel maximum benefit; the contract Coverages and Coverage Limit
+     *     only when Waseel returned no maximum benefit for the line.</li>
+     *     <li>Exclusions, price discount and Cash Limit come from the contract (Waseel returns none).</li>
+     * </ul>
+     * Empty when neither Waseel nor the contract has a co-payment for the line.
+     */
+    public Optional<InsuranceSplit> calculateHybridSplit(
+            PatientInsurance insurance,
+            PatientServiceAndProduct item,
+            BigDecimal netAmount,
+            InsuranceSplit waseelSplit,
+            boolean waseelCeiling
+    ) {
+        BigDecimal normalizedNet = money(netAmount);
+        CoverageContractResolveDtos.Response resolved = resolve(insurance, item);
+        if (resolved == null || !resolved.matched()) {
+            rememberExclusion(item, false);
+            return Optional.ofNullable(waseelSplit);
+        }
+
+        boolean excluded = isExcluded(resolved);
+        rememberExclusion(item, excluded);
+        if (excluded) {
+            BigDecimal billedNet = applyPriceDiscount(normalizedNet, resolved, true, true);
+            InsuranceSplit cashSplit = new InsuranceSplit(
+                    billedNet,
+                    BigDecimal.ZERO.setScale(MONEY_SCALE, RoundingMode.HALF_UP)
+            );
+            return Optional.of(applyPeriodLimits(cashSplit, resolved, insurance, item, billedNet, true));
+        }
+
+        BigDecimal billedNet = applyPriceDiscount(normalizedNet, resolved, false, false);
+        InsuranceSplit split = waseelSplit != null
+                ? scaleSplit(waseelSplit, normalizedNet, billedNet)
+                : splitCoveredAmount(billedNet, resolved.copayment());
+        if (split == null) {
+            return Optional.empty();
+        }
+        LOG.info(
+                "[COVERAGE_CONTRACT] HYBRID split patientInsuranceId={} contractId={} copaymentFrom={} ceilingFrom={}",
+                insurance.getId(),
+                contractId(resolved),
+                waseelSplit != null ? "WASEEL" : "CONTRACT",
+                waseelCeiling ? "WASEEL" : "CONTRACT"
+        );
+
+        if (waseelCeiling) {
+            InsuranceSplit afterCashLimit = applyCashLimit(split, resolved, insurance, item, billedNet, false);
+            return Optional.of(applyExceededCashDiscount(afterCashLimit, resolved, insurance, item, billedNet));
+        }
+        split = capWithCoverages(split, resolved, insurance, item, billedNet);
+        return Optional.of(applyPeriodLimits(split, resolved, insurance, item, billedNet, false));
+    }
+
+    /** Caps the insurance share of a Wasel split to the contract Coverages amount, when a reading matches. */
+    private InsuranceSplit capWithCoverages(
+            InsuranceSplit split,
+            CoverageContractResolveDtos.Response resolved,
+            PatientInsurance insurance,
+            PatientServiceAndProduct item,
+            BigDecimal billedNet
+    ) {
+        if (resolved.coverage() == null) {
+            return split;
+        }
+        BigDecimal coveredAmount = coveredAmount(insurance, item, billedNet, resolved.coverage());
+        BigDecimal insuranceShare = money(split.insuranceShare()).min(coveredAmount);
+        InsuranceSplit capped = new InsuranceSplit(
+                money(billedNet.subtract(insuranceShare)),
+                insuranceShare
+        );
+        LOG.info(
+                "[COVERAGE_CONTRACT] Capped Wasel insurance share with Coverages patientInsuranceId={} contractId={} covered={} patientShare={} insuranceShare={}",
+                insurance.getId(),
+                contractId(resolved),
+                coveredAmount,
+                capped.patientShare(),
+                capped.insuranceShare()
+        );
+        return capped;
     }
 
     /**
@@ -234,6 +311,20 @@ public class CoverageContractShareService {
         }
 
         return "NPHIES".equalsIgnoreCase(resolved.contract().approvalCoverageCompany());
+    }
+
+    /**
+     * Coverage Management with Approval Coverage Company = HYBRID: the Waseel online contract
+     * is read first and the coverage contract fills in what Waseel did not return.
+     */
+    public boolean usesHybridApprovalCoverage(
+            PatientInsurance insurance,
+            PatientServiceAndProduct item
+    ) {
+        if (insurance == null || insurance.getId() == null) {
+            return false;
+        }
+        return CoverageApprovalRoutingService.usesHybridApproval(resolve(insurance, item));
     }
 
     public boolean requiresPreApproval(PatientInsurance insurance, PatientServiceAndProduct item) {
@@ -428,7 +519,7 @@ public class CoverageContractShareService {
     }
 
     /**
-     * NPHIES: a line that went to pre-approval (for example after the Coverage Limit
+     * NPHIES and HYBRID: a line that went to pre-approval (for example after the Coverage Limit
      * was used) and was approved is billed with the contract split; the payer decision
      * replaces the ceiling for that line.
      */
@@ -439,7 +530,8 @@ public class CoverageContractShareService {
         PreAuthorizationStatus status = item.getPreAuthorizationStatus();
         return item.getPreAuthorizationRequestId() != null
                 && (status == PreAuthorizationStatus.APPROVED || status == PreAuthorizationStatus.PARTIAL)
-                && CoverageApprovalRoutingService.usesLocalApproval(resolved);
+                && (CoverageApprovalRoutingService.usesLocalApproval(resolved)
+                        || CoverageApprovalRoutingService.usesHybridApproval(resolved));
     }
 
     private InsuranceSplit applyCashLimit(

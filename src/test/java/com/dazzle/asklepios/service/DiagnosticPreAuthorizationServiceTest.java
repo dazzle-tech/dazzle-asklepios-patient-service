@@ -9,7 +9,6 @@ import com.dazzle.asklepios.repository.DiagnosticOrderRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestRepository;
 import com.dazzle.asklepios.repository.PatientServiceAndProductRepository;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -30,21 +29,14 @@ class DiagnosticPreAuthorizationServiceTest {
 
     private final PatientServiceAndProductRepository lineRepository = mock(PatientServiceAndProductRepository.class);
     private final BillingChargeLineRepository chargeLineRepository = mock(BillingChargeLineRepository.class);
-    private final CoverageApprovalRoutingService routingService = mock(CoverageApprovalRoutingService.class);
 
     private final DiagnosticPreAuthorizationService service = new DiagnosticPreAuthorizationService(
             lineRepository,
             chargeLineRepository,
-            routingService,
             mock(DiagnosticOrderTestRepository.class),
             mock(DiagnosticOrderRepository.class),
             mock(DiagnosticOrderStatusService.class)
     );
-
-    @BeforeEach
-    void waseelVisit() {
-        when(routingService.encounterUsesLocalApproval(ENCOUNTER_ID)).thenReturn(false);
-    }
 
     @Test
     void waseelRejectedTestWaitsOnThePatientChoice() {
@@ -67,8 +59,16 @@ class DiagnosticPreAuthorizationServiceTest {
     }
 
     @Test
-    void waseelPendingTestKeepsItsCurrentBehaviour() {
+    void pendingTestWaitsOnTheDecision() {
         givenLine(PreAuthorizationStatus.PENDING_APPROVAL);
+
+        assertThatThrownBy(() -> service.requireCollectable(ORDER_TEST_ID))
+                .isInstanceOf(BadRequestAlertException.class);
+    }
+
+    @Test
+    void approvedTestCanBeCollected() {
+        givenLine(PreAuthorizationStatus.APPROVED);
 
         assertThatCode(() -> service.requireCollectable(ORDER_TEST_ID)).doesNotThrowAnyException();
     }

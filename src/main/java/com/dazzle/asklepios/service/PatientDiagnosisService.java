@@ -10,10 +10,12 @@ import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.service.dto.patientDiagnosis.PatientDiagnosisCreateDTO;
 import com.dazzle.asklepios.service.dto.patientDiagnosis.PatientDiagnosisUpdateDTO;
+import com.dazzle.asklepios.service.event.EncounterDiagnosesChangedEvent;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import com.dazzle.asklepios.web.rest.errors.NotFoundAlertException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -39,17 +41,20 @@ public class PatientDiagnosisService {
     private final PatientEncounterRepository patientEncounterRepository;
     private final ICDTreeClient iCDTreeClient;
     private final ReopenSessionAuditContext reopenSessionAuditContext;
+    private final ApplicationEventPublisher applicationEventPublisher;
 
     public PatientDiagnosisService(
             PatientDiagnosisRepository patientDiagnosisRepository,
             PatientRepository patientRepository,
             PatientEncounterRepository patientEncounterRepository, ICDTreeClient iCDTreeClient,
-            ReopenSessionAuditContext reopenSessionAuditContext) {
+            ReopenSessionAuditContext reopenSessionAuditContext,
+            ApplicationEventPublisher applicationEventPublisher) {
         this.patientDiagnosisRepository = patientDiagnosisRepository;
         this.patientRepository = patientRepository;
         this.patientEncounterRepository = patientEncounterRepository;
         this.iCDTreeClient = iCDTreeClient;
         this.reopenSessionAuditContext = reopenSessionAuditContext;
+        this.applicationEventPublisher = applicationEventPublisher;
     }
 
     public PatientDiagnosis create(PatientDiagnosisCreateDTO dto) {
@@ -82,6 +87,7 @@ public class PatientDiagnosisService {
         try {
             reopenSessionAuditContext.applyOpenSession(encounter.getId());
             PatientDiagnosis saved = patientDiagnosisRepository.saveAndFlush(entity);
+            applicationEventPublisher.publishEvent(new EncounterDiagnosesChangedEvent(saved.getEncounterId()));
             return saved;
 
         } catch (DataIntegrityViolationException | JpaSystemException ex) {
@@ -130,6 +136,7 @@ public class PatientDiagnosisService {
         try {
             reopenSessionAuditContext.applyOpenSession(ownedEncounterId);
             PatientDiagnosis saved = patientDiagnosisRepository.saveAndFlush(existing);
+            publishDiagnosesChanged(ownedEncounterId, saved.getEncounterId());
             return saved;
 
         } catch (DataIntegrityViolationException | JpaSystemException ex) {
@@ -202,8 +209,16 @@ public class PatientDiagnosisService {
         Long encounterId = entity.getEncounterId();
         reopenSessionAuditContext.applyOpenSession(encounterId);
         patientDiagnosisRepository.delete(entity);
+        applicationEventPublisher.publishEvent(new EncounterDiagnosesChangedEvent(encounterId));
 
         LOG.info("[HARD_DELETE] PatientDiagnosis deleted permanently id={}", id);
+    }
+
+    private void publishDiagnosesChanged(Long previousEncounterId, Long encounterId) {
+        applicationEventPublisher.publishEvent(new EncounterDiagnosesChangedEvent(encounterId));
+        if (previousEncounterId != null && !previousEncounterId.equals(encounterId)) {
+            applicationEventPublisher.publishEvent(new EncounterDiagnosesChangedEvent(previousEncounterId));
+        }
     }
 
     private void handleConstraintsOnCreateOrUpdate(RuntimeException exception) {

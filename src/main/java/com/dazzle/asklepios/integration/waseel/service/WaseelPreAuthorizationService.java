@@ -269,7 +269,8 @@ public class WaseelPreAuthorizationService {
 
         preAuth.setOutcome(searchResponse.outcome());
 
-        if (searchResponse.cancelStatus() != null) {
+        // cancelStatus "Failed" or "Error" means the cancel did not go through: the request stays active.
+        if (PreAuthorizationCancelOutcome.cancelledByPayer(null, searchResponse)) {
             preAuth.setIsCancelled(Boolean.TRUE);
             preAuth.setStatus(
                     firstNonBlank(

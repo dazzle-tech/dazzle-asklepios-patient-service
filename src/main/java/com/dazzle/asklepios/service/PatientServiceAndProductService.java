@@ -20,6 +20,7 @@ import com.dazzle.asklepios.integration.waseel.service.EncounterInsuranceEligibi
 import com.dazzle.asklepios.integration.waseel.service.EncounterPreAuthorizationSyncService;
 import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationCancellationService;
 import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationResolutionService;
+import com.dazzle.asklepios.integration.waseel.service.readiness.PreAuthorizationReadiness;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientPrescriptionMedicationRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
@@ -1197,7 +1198,9 @@ public class PatientServiceAndProductService {
             String errorKey = ex.getErrorKey() != null
                     ? ex.getErrorKey()
                     : "preAuthorization.failed";
-            throw new BadRequestAlertException(title, "patientServicesAndProducts", errorKey);
+            BadRequestAlertException mapped = new BadRequestAlertException(title, "patientServicesAndProducts", errorKey);
+            PreAuthorizationReadiness.carryMissingFields(ex, mapped);
+            throw mapped;
         }
     }
 

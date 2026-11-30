@@ -15,6 +15,7 @@ import com.dazzle.asklepios.domain.enumeration.billing.BillingCoverageType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
 import com.dazzle.asklepios.integration.waseel.service.EncounterPreAuthorizationSyncService;
 import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationResolutionService;
+import com.dazzle.asklepios.integration.waseel.service.readiness.PreAuthorizationReadiness;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientProcedureRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
@@ -646,7 +647,9 @@ public class PatientProcedureService {
                 title
         );
 
-        return new BadRequestAlertException(title, entityName, errorKey);
+        BadRequestAlertException mapped = new BadRequestAlertException(title, entityName, errorKey);
+        PreAuthorizationReadiness.carryMissingFields(ex, mapped);
+        return mapped;
     }
 
     private RuntimeException handleConstraintViolation(Exception exception) {

@@ -646,11 +646,13 @@ public class PreAuthorizationStatusRefreshService {
             case PARTIAL -> {
                 // A local (NPHIES contract) partial decision is final: the line is billed with
                 // the approved insurance amount. A Waseel partial waits for the patient's choice:
-                // pay the difference (accept) or cancel the service.
+                // pay the difference (accept) or cancel the service. A posted line was already
+                // given, so there is no choice: insurance pays the approved amount, the patient the rest.
                 boolean localDecision = request.getApprovalRequestId() == null;
                 boolean acceptedByPatient = previousStatus == PreAuthorizationStatus.PARTIAL
                         && !Boolean.TRUE.equals(item.getPreAuthorizationRequired());
-                boolean billable = localDecision || acceptedByPatient;
+                boolean postedLine = Boolean.TRUE.equals(item.getIsBilled());
+                boolean billable = localDecision || acceptedByPatient || postedLine;
                 item.setPreAuthorizationRequired(!billable);
                 updatePaymentStatus(
                         item,

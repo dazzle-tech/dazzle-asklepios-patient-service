@@ -1,6 +1,7 @@
 package com.dazzle.asklepios.integration.waseel.dto;
 
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.CancelReason;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationRequestStatus;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -55,6 +56,8 @@ public record PreAuthorizationTrackingResponse(
 
         BigDecimal totalNet,
 
+        PreAuthorizationRequestStatus requestStatus,
+        String requestStatusDescription,
         String status,
         String outcome,
         String message,

@@ -2,6 +2,7 @@ package com.dazzle.asklepios.integration.waseel.service;
 
 import com.dazzle.asklepios.integration.waseel.event.EligibilityCheckSucceededEvent;
 import com.dazzle.asklepios.integration.waseel.event.PreAuthorizationDecisionCommittedEvent;
+import com.dazzle.asklepios.service.BillingInsuranceShareRedistributionService;
 import com.dazzle.asklepios.service.BillingResponsibilityService;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -21,14 +22,19 @@ public class EncounterInsuranceResponsibilityRefreshService {
                     EncounterInsuranceResponsibilityRefreshService.class
             );
 
+    private static final String SYSTEM_USER = "system";
+
     private final BillingResponsibilityService billingResponsibilityService;
+    private final BillingInsuranceShareRedistributionService billingInsuranceShareRedistributionService;
     private final EncounterInsuranceResponsibilityRefreshService self;
 
     public EncounterInsuranceResponsibilityRefreshService(
             BillingResponsibilityService billingResponsibilityService,
+            BillingInsuranceShareRedistributionService billingInsuranceShareRedistributionService,
             @Lazy EncounterInsuranceResponsibilityRefreshService self
     ) {
         this.billingResponsibilityService = billingResponsibilityService;
+        this.billingInsuranceShareRedistributionService = billingInsuranceShareRedistributionService;
         this.self = self;
     }
 
@@ -53,13 +59,26 @@ public class EncounterInsuranceResponsibilityRefreshService {
             return;
         }
 
-        int refreshedLines = self.refreshEncounter(event.encounterId());
+        int refreshedLines = self.refreshEncounterAfterDecision(event.encounterId());
 
         LOG.info(
                 "[PREAUTH_REFRESH] Refreshed billing responsibilities "
                         + "encounterId={} refreshedLines={}",
                 event.encounterId(),
                 refreshedLines
+        );
+    }
+
+    /**
+     * The normal refresh recalculates the lines without patient money; posted lines that the
+     * patient already paid or reserved are then recalculated against the decision.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public int refreshEncounterAfterDecision(Long encounterId) {
+        int refreshed = billingResponsibilityService.refreshInsuranceResponsibilitiesForEncounter(encounterId);
+        return refreshed + billingInsuranceShareRedistributionService.recalculatePaidLinesAfterDecision(
+                encounterId,
+                SYSTEM_USER
         );
     }
 

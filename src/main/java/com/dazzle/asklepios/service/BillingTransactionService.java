@@ -199,19 +199,19 @@ public class BillingTransactionService {
         );
 
         /*
-         * A coverage pre-approval limit is known only after the price exists.
-         * A line that crosses it stays pending and is not posted to the patient account.
-         */
-        coveragePreApprovalLimitService.applyIfExceeded(
-                context
-        );
-
-        /*
-         * Waseel payers: the same rule with the patient-level eligibility contract.
+         * Waseel payers: the Waseel online (patient-level eligibility) contract comes first.
          * A line above its approval limit, or above the maximum benefit for the period,
          * waits for a Waseel pre-authorization.
          */
         eligibilityContractApprovalService.holdIfExceeded(
+                context
+        );
+
+        /*
+         * Then the coverage contract: its pre-approval limit is known only after the price exists.
+         * A line that crosses it stays pending and is not posted to the patient account.
+         */
+        coveragePreApprovalLimitService.applyIfExceeded(
                 context
         );
 

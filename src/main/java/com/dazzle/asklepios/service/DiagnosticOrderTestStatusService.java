@@ -15,6 +15,7 @@ import com.dazzle.asklepios.domain.enumeration.billing.BillingTrigger;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
 import com.dazzle.asklepios.integration.waseel.service.EncounterPreAuthorizationSyncService;
 import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationResolutionService;
+import com.dazzle.asklepios.integration.waseel.service.readiness.PreAuthorizationReadiness;
 import com.dazzle.asklepios.repository.DiagnosticOrderRepository;
 import com.dazzle.asklepios.repository.DiagnosticOrderTestRepository;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
@@ -231,7 +232,9 @@ public class DiagnosticOrderTestStatusService {
                 String errorKey = ex.getErrorKey() != null
                         ? ex.getErrorKey()
                         : "preAuthorization.failed";
-                throw new BadRequestAlertException(title, "diagnostic_order_tests", errorKey);
+                BadRequestAlertException mapped = new BadRequestAlertException(title, "diagnostic_order_tests", errorKey);
+                PreAuthorizationReadiness.carryMissingFields(ex, mapped);
+                throw mapped;
             }
         } else {
             billDiagnosticItemIfDue(

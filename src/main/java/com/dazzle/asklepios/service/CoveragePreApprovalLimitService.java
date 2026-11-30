@@ -6,8 +6,10 @@ import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.domain.PatientServiceAndProduct;
 import com.dazzle.asklepios.domain.PreAuthorizationItem;
 import com.dazzle.asklepios.domain.PreAuthorizationRequest;
+import com.dazzle.asklepios.domain.enumeration.EncounterBillingStatus;
 import com.dazzle.asklepios.domain.enumeration.PaymentStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
+import com.dazzle.asklepios.integration.waseel.event.EncounterPreAuthorizationSyncEvent;
 import com.dazzle.asklepios.integration.waseel.service.EncounterInsuranceEligibilityService;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientInsuranceRepository;
@@ -17,8 +19,11 @@ import com.dazzle.asklepios.repository.PreAuthorizationRequestRepository;
 import com.dazzle.asklepios.service.dto.billing.BillingPricingInput;
 import com.dazzle.asklepios.service.dto.billing.BillingProcessingContext;
 import com.dazzle.asklepios.service.dto.billing.PriceCalculationResult;
+import com.dazzle.asklepios.service.eligibility.EligibilityContractReader;
+import com.dazzle.asklepios.service.eligibility.EligibilityContractRules;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -42,6 +47,10 @@ import java.util.stream.Collectors;
  *
  * NPHIES contracts: once a visit crosses its per-visit Coverage Limit, the whole
  * visit needs pre-approval, so every other line of the visit gets a request too.
+ *
+ * Every other contract (WASEEL, HYBRID, or no Approval Coverage Co.): a held line opens
+ * no local request; it waits for a Waseel pre-authorization like a line the Waseel
+ * online contract holds. Only NPHIES contracts are decided locally.
  */
 @Service
 public class CoveragePreApprovalLimitService {
@@ -62,6 +71,8 @@ public class CoveragePreApprovalLimitService {
     private final PreAuthorizationRequestRepository preAuthorizationRequestRepository;
     private final PreAuthorizationItemRepository preAuthorizationItemRepository;
     private final EncounterInsuranceEligibilityService encounterInsuranceEligibilityService;
+    private final ApplicationEventPublisher applicationEventPublisher;
+    private final EligibilityContractReader eligibilityContractReader;
 
     public CoveragePreApprovalLimitService(
             CoverageContractShareService coverageContractShareService,
@@ -70,7 +81,9 @@ public class CoveragePreApprovalLimitService {
             PatientServiceAndProductRepository patientServiceAndProductRepository,
             PreAuthorizationRequestRepository preAuthorizationRequestRepository,
             PreAuthorizationItemRepository preAuthorizationItemRepository,
-            EncounterInsuranceEligibilityService encounterInsuranceEligibilityService
+            EncounterInsuranceEligibilityService encounterInsuranceEligibilityService,
+            ApplicationEventPublisher applicationEventPublisher,
+            EligibilityContractReader eligibilityContractReader
     ) {
         this.coverageContractShareService = coverageContractShareService;
         this.patientEncounterRepository = patientEncounterRepository;
@@ -79,6 +92,8 @@ public class CoveragePreApprovalLimitService {
         this.preAuthorizationRequestRepository = preAuthorizationRequestRepository;
         this.preAuthorizationItemRepository = preAuthorizationItemRepository;
         this.encounterInsuranceEligibilityService = encounterInsuranceEligibilityService;
+        this.applicationEventPublisher = applicationEventPublisher;
+        this.eligibilityContractReader = eligibilityContractReader;
     }
 
     public void applyIfExceeded(BillingProcessingContext context) {
@@ -126,9 +141,14 @@ public class CoveragePreApprovalLimitService {
             return;
         }
 
-        holdForApproval(context, encounter, insurance, item, current, reason);
+        boolean localApproval = CoverageApprovalRoutingService.usesLocalApproval(resolved);
+        if (localApproval) {
+            holdForApproval(context, encounter, insurance, item, current, reason);
+        } else {
+            holdForWaseel(context, encounter, insurance, item, current, reason);
+        }
         if (REASON_COVERAGE_LIMIT.equals(reason) && isPerVisitLimit(resolved)) {
-            requestApprovalForWholeVisit(encounter, insurance, item);
+            requestApprovalForWholeVisit(encounter, insurance, item, localApproval);
         }
     }
 
@@ -149,6 +169,23 @@ public class CoveragePreApprovalLimitService {
     }
 
     /**
+     * Contracts sent to Waseel (all but NPHIES), encounter pre-authorization sync: true when the
+     * contract keeps this line held for a Waseel pre-authorization, so the sync does not reset the hold.
+     */
+    public boolean requiresWaseelApproval(PatientServiceAndProduct item) {
+        if (item == null || item.getPatientInsuranceId() == null) {
+            return false;
+        }
+        PatientInsurance insurance = patientInsuranceRepository.findById(item.getPatientInsuranceId()).orElse(null);
+        if (insurance == null) {
+            return false;
+        }
+        CoverageContractResolveDtos.Response resolved = resolveQuietly(insurance, item);
+        return !CoverageApprovalRoutingService.usesLocalApproval(resolved)
+                && holdReason(insurance, item, resolved, itemNet(item)) != null;
+    }
+
+    /**
      * Why the line must wait for pre-approval, or {@code null} when it can be billed.
      * Every contract holds a line that reaches its pre-approval limit; NPHIES contracts
      * also hold once the visit Coverage Limit is used, and on a contract pre-approval
@@ -164,7 +201,7 @@ public class CoveragePreApprovalLimitService {
             return null;
         }
 
-        if (CoverageApprovalRoutingService.usesLocalApproval(resolved)
+        if (coverageLimitNeedsApproval(insurance, item, resolved)
                 && coverageContractShareService.exceedsCoverageLimit(insurance, item, resolved, netAmount)) {
             return REASON_COVERAGE_LIMIT;
         }
@@ -192,6 +229,27 @@ public class CoveragePreApprovalLimitService {
                 netAmount,
                 percentageBase(resolved.limit())
         ) ? REASON_LIMIT : null;
+    }
+
+    /**
+     * Crossing the visit Coverage Limit needs pre-approval on NPHIES contracts, and on HYBRID
+     * contracts when the Waseel online contract has no maximum benefit of its own for the line
+     * (Waseel's ceiling comes first; the contract ceiling only fills in).
+     */
+    private boolean coverageLimitNeedsApproval(
+            PatientInsurance insurance,
+            PatientServiceAndProduct item,
+            CoverageContractResolveDtos.Response resolved
+    ) {
+        if (CoverageApprovalRoutingService.usesLocalApproval(resolved)) {
+            return true;
+        }
+        return CoverageApprovalRoutingService.usesHybridApproval(resolved)
+                && !EligibilityContractRules.hasMaximumBenefit(
+                        eligibilityContractReader.activeRules(insurance),
+                        item,
+                        insurance.getSiteEligibility()
+                );
     }
 
     /**
@@ -265,7 +323,8 @@ public class CoveragePreApprovalLimitService {
     private void requestApprovalForWholeVisit(
             PatientEncounter encounter,
             PatientInsurance insurance,
-            PatientServiceAndProduct trigger
+            PatientServiceAndProduct trigger,
+            boolean localApproval
     ) {
         List<PatientServiceAndProduct> visitLines = patientServiceAndProductRepository.findByEncounterId(encounter.getId());
         Set<Long> coverageLimitRequestIds = coverageLimitRequestIds(visitLines);
@@ -275,11 +334,21 @@ public class CoveragePreApprovalLimitService {
             if (!needsVisitLimitApproval(line, trigger, insurance, coverageLimitRequestIds)) {
                 continue;
             }
-            if (Boolean.TRUE.equals(line.getIsBilled())) {
-                flagPostedLineForApproval(encounter, insurance, line);
-            } else {
-                holdForApproval(null, encounter, insurance, line, itemNet(line), REASON_COVERAGE_LIMIT);
+            if (localApproval) {
+                if (Boolean.TRUE.equals(line.getIsBilled())) {
+                    flagPostedLineForApproval(encounter, insurance, line, REASON_COVERAGE_LIMIT);
+                } else {
+                    holdForApproval(null, encounter, insurance, line, itemNet(line), REASON_COVERAGE_LIMIT);
+                }
+                requested++;
+                continue;
             }
+            // HYBRID: the lines go to Waseel with the trigger line. A line already sent to Waseel
+            // keeps its request and decision, so the visit is not sent again for each new line.
+            if (line.getPreAuthorizationRequestId() != null) {
+                continue;
+            }
+            markWaitingForWaseel(line);
             requested++;
         }
 
@@ -367,6 +436,44 @@ public class CoveragePreApprovalLimitService {
     }
 
     /**
+     * Contracts sent to Waseel (all but NPHIES): the line waits for a Waseel pre-authorization. No local request is
+     * opened; the encounter sync sends it to Waseel with the other pending lines of the visit.
+     */
+    private void holdForWaseel(
+            BillingProcessingContext context,
+            PatientEncounter encounter,
+            PatientInsurance insurance,
+            PatientServiceAndProduct item,
+            BigDecimal net,
+            String reason
+    ) {
+        item.setPreAuthorizationStatus(PreAuthorizationStatus.PENDING_APPROVAL);
+        item.setPreAuthorizationRequired(true);
+        item.setPaymentStatus(PaymentStatus.SKIPPED_PENDING_PRE_AUTH);
+        claimLimitWhileHeld(context, insurance, item);
+        patientServiceAndProductRepository.save(item);
+        applicationEventPublisher.publishEvent(new EncounterPreAuthorizationSyncEvent(encounter.getId()));
+
+        LOG.info(
+                "[PREAUTH_LIMIT] Line held for Waseel pre-authorization (coverage contract limit). encounterId={} pspId={} net={} reason=\"{}\"",
+                encounter.getId(),
+                item.getId(),
+                net,
+                reason
+        );
+    }
+
+    /** The line waits for a Waseel pre-authorization; a posted line keeps its posting and payment status. */
+    private void markWaitingForWaseel(PatientServiceAndProduct line) {
+        line.setPreAuthorizationStatus(PreAuthorizationStatus.PENDING_APPROVAL);
+        line.setPreAuthorizationRequired(true);
+        if (!Boolean.TRUE.equals(line.getIsBilled())) {
+            line.setPaymentStatus(PaymentStatus.SKIPPED_PENDING_PRE_AUTH);
+        }
+        patientServiceAndProductRepository.save(line);
+    }
+
+    /**
      * A held line has no charge line yet, but its price already counts toward the visit limit,
      * so the lines billed after it see the real visit total.
      */
@@ -389,19 +496,110 @@ public class CoveragePreApprovalLimitService {
     private void flagPostedLineForApproval(
             PatientEncounter encounter,
             PatientInsurance insurance,
-            PatientServiceAndProduct item
+            PatientServiceAndProduct item,
+            String reason
     ) {
         PreAuthorizationRequest request =
-                openRequest(null, encounter, insurance, item, itemNet(item), REASON_COVERAGE_LIMIT);
+                openRequest(null, encounter, insurance, item, itemNet(item), reason);
         markPendingApproval(item, request);
         patientServiceAndProductRepository.save(item);
 
         LOG.info(
-                "[PREAUTH_LIMIT] Posted line sent for visit coverage limit approval. encounterId={} pspId={} requestId={}",
+                "[PREAUTH_LIMIT] Posted line sent for approval. encounterId={} pspId={} requestId={} reason=\"{}\"",
                 encounter.getId(),
                 item.getId(),
-                request.getId()
+                request.getId(),
+                reason
         );
+    }
+
+    /**
+     * Lines already posted to the patient account that the coverage contract now requires to be
+     * pre-approved, for example a diagnosis-based rule once the diagnosis is entered. A line keeps
+     * its posting and payment status and only waits for the decision; the decision then refreshes
+     * its insurance and patient shares (a rejected line moves to the patient), as for a posted line
+     * sent after the visit coverage limit. NPHIES opens a local request; other contracts send the
+     * line to Waseel. Visits without a coverage contract, and lines already sent or decided, are
+     * left as they are.
+     *
+     * @return how many posted lines now wait for a Waseel pre-authorization
+     */
+    public int flagPostedLinesForApproval(Long encounterId) {
+        PatientEncounter encounter = encounterId == null
+                ? null
+                : patientEncounterRepository.findById(encounterId).orElse(null);
+        if (encounter == null
+                || encounter.getPatient() == null
+                || encounter.getBillingStatus() == EncounterBillingStatus.INVOICED) {
+            return 0;
+        }
+        int waitingForWaseel = 0;
+        for (PatientServiceAndProduct line : patientServiceAndProductRepository.findByEncounterId(encounterId)) {
+            if (!isPostedAndNotYetEvaluated(line)) {
+                continue;
+            }
+            Long insuranceId = line.getPatientInsuranceId() != null
+                    ? line.getPatientInsuranceId()
+                    : encounter.getPatientInsuranceId();
+            PatientInsurance insurance = insuranceId == null
+                    ? null
+                    : patientInsuranceRepository.findById(insuranceId).orElse(null);
+            if (insurance == null) {
+                continue;
+            }
+            CoverageContractResolveDtos.Response resolved = resolveQuietly(insurance, line);
+            String reason = postedLineApprovalReason(insurance, line, resolved);
+            if (reason == null) {
+                continue;
+            }
+            if (CoverageApprovalRoutingService.usesLocalApproval(resolved)) {
+                flagPostedLineForApproval(encounter, insurance, line, reason);
+                continue;
+            }
+            line.setPreAuthorizationStatus(PreAuthorizationStatus.PENDING_APPROVAL);
+            line.setPreAuthorizationRequired(true);
+            patientServiceAndProductRepository.save(line);
+            waitingForWaseel++;
+            LOG.info(
+                    "[PREAUTH_LIMIT] Posted line waits for a Waseel pre-authorization. encounterId={} pspId={} reason=\"{}\"",
+                    encounterId,
+                    line.getId(),
+                    reason
+            );
+        }
+        return waitingForWaseel;
+    }
+
+    private static boolean isPostedAndNotYetEvaluated(PatientServiceAndProduct line) {
+        if (!Boolean.TRUE.equals(line.getIsBilled())
+                || line.getPaymentStatus() == PaymentStatus.CANCELLED
+                || line.isUncoveredCashItem()
+                || Boolean.TRUE.equals(line.getIsExempted())
+                || line.getPreAuthorizationRequestId() != null) {
+            return false;
+        }
+        PreAuthorizationStatus status = line.getPreAuthorizationStatus();
+        return status == null || status == PreAuthorizationStatus.NOT_REQUIRED;
+    }
+
+    /** Why the contract needs a posted line pre-approved, or null: a limit it crosses, or a rule without a limit. */
+    private String postedLineApprovalReason(
+            PatientInsurance insurance,
+            PatientServiceAndProduct line,
+            CoverageContractResolveDtos.Response resolved
+    ) {
+        if (resolved == null || !resolved.matched() || isExcluded(resolved)) {
+            return null;
+        }
+        String reason = holdReason(insurance, line, resolved, itemNet(line));
+        if (reason != null) {
+            return reason;
+        }
+        CoverageContractResolveDtos.PreApprovalSnapshot preApproval = resolved.preApproval();
+        boolean ruleWithoutLimit = preApproval != null
+                && preApproval.preApprovalId() != null
+                && preApproval.limitValue() == null;
+        return ruleWithoutLimit ? REASON_CONTRACT : null;
     }
 
     private static void markPendingApproval(PatientServiceAndProduct item, PreAuthorizationRequest request) {

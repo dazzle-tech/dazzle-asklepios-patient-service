@@ -11,6 +11,7 @@ import com.dazzle.asklepios.domain.enumeration.PatientActivityType;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingCoverageType;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingEventType;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingTrigger;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
 import com.dazzle.asklepios.domain.enumeration.billing.DiscountApplicableOn;
 import com.dazzle.asklepios.domain.enumeration.billing.TaxApplicableOn;
 import com.dazzle.asklepios.integration.waseel.service.EncounterPreAuthorizationSyncService;
@@ -977,7 +978,32 @@ public class BillingEngineService {
             return;
         }
 
+        if (heldForWaseel(result.patientServiceProductId())) {
+            /*
+             * Same as a line Waseel flags when it is ordered: the pre-authorization is sent now,
+             * so missing supporting info stops the order and opens the supporting info dialog.
+             */
+            encounterPreAuthorizationSyncService.submitPendingPreAuthorizationOrThrow(encounterId);
+            return;
+        }
+
         encounterPreAuthorizationSyncService.scheduleSyncAfterCommit(encounterId);
+    }
+
+    /**
+     * Billing held the line for a Waseel pre-authorization (no local request): an eligibility
+     * contract limit, or a coverage contract rule on a contract that is not NPHIES.
+     * NPHIES holds already have their local request.
+     */
+    private boolean heldForWaseel(Long patientServiceProductId) {
+        if (patientServiceProductId == null) {
+            return false;
+        }
+        return patientServiceAndProductRepository.findById(patientServiceProductId)
+                .filter(line -> line.getPreAuthorizationStatus() == PreAuthorizationStatus.PENDING_APPROVAL)
+                .filter(line -> line.getPaymentStatus() == PaymentStatus.SKIPPED_PENDING_PRE_AUTH)
+                .filter(line -> line.getPreAuthorizationRequestId() == null)
+                .isPresent();
     }
 
     /*

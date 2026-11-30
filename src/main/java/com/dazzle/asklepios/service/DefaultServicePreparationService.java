@@ -21,6 +21,7 @@ import com.dazzle.asklepios.domain.enumeration.PaymentStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
 import com.dazzle.asklepios.integration.waseel.service.EncounterPreAuthorizationSyncService;
 import com.dazzle.asklepios.integration.waseel.service.PreAuthorizationResolutionService;
+import com.dazzle.asklepios.integration.waseel.service.readiness.PreAuthorizationReadiness;
 import com.dazzle.asklepios.repository.BillingChargeLineRepository;
 import com.dazzle.asklepios.repository.BillingPricingSnapshotRepository;
 import com.dazzle.asklepios.repository.PatientEncounterRepository;
@@ -328,7 +329,9 @@ public class DefaultServicePreparationService {
                 String errorKey = ex.getErrorKey() != null
                         ? ex.getErrorKey()
                         : "preAuthorization.failed";
-                throw new BadRequestAlertException(title, ENTITY_NAME, errorKey);
+                BadRequestAlertException mapped = new BadRequestAlertException(title, ENTITY_NAME, errorKey);
+                PreAuthorizationReadiness.carryMissingFields(ex, mapped);
+                throw mapped;
             }
             ordersPendingPreAuth.forEach(
                     encounterDefaultProcedureService::markWaitingPreAuthorization

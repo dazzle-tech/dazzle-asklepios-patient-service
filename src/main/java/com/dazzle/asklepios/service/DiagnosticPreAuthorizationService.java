@@ -34,9 +34,9 @@ import java.util.stream.Collectors;
  * (service source LABORATORY / RADIOLOGY, source id = order test id).
  *
  * - Lists show the status per test.
- * - On NPHIES coverage contracts a lab sample cannot be collected (and so no barcode
- *   label can be printed) while the test waits on pre-authorization, and a radiology test
- *   is not sent to its department on submit until the decision. Waseel is not affected.
+ * - A lab sample cannot be collected (and so no barcode label can be printed) while the test
+ *   waits on pre-authorization, and a radiology test is not sent to its department on submit
+ *   until the decision: NPHIES, HYBRID and Waseel visits alike.
  */
 @Service
 @Transactional(readOnly = true)
@@ -58,7 +58,6 @@ public class DiagnosticPreAuthorizationService {
 
     private final PatientServiceAndProductRepository patientServiceAndProductRepository;
     private final BillingChargeLineRepository billingChargeLineRepository;
-    private final CoverageApprovalRoutingService coverageApprovalRoutingService;
     private final DiagnosticOrderTestRepository diagnosticOrderTestRepository;
     private final DiagnosticOrderRepository diagnosticOrderRepository;
     private final DiagnosticOrderStatusService diagnosticOrderStatusService;
@@ -66,14 +65,12 @@ public class DiagnosticPreAuthorizationService {
     public DiagnosticPreAuthorizationService(
             PatientServiceAndProductRepository patientServiceAndProductRepository,
             BillingChargeLineRepository billingChargeLineRepository,
-            CoverageApprovalRoutingService coverageApprovalRoutingService,
             DiagnosticOrderTestRepository diagnosticOrderTestRepository,
             DiagnosticOrderRepository diagnosticOrderRepository,
             DiagnosticOrderStatusService diagnosticOrderStatusService
     ) {
         this.patientServiceAndProductRepository = patientServiceAndProductRepository;
         this.billingChargeLineRepository = billingChargeLineRepository;
-        this.coverageApprovalRoutingService = coverageApprovalRoutingService;
         this.diagnosticOrderTestRepository = diagnosticOrderTestRepository;
         this.diagnosticOrderRepository = diagnosticOrderRepository;
         this.diagnosticOrderStatusService = diagnosticOrderStatusService;
@@ -172,9 +169,8 @@ public class DiagnosticPreAuthorizationService {
     }
 
     /**
-     * Billing lines of NPHIES-contract visits that wait on the payer decision, and lines of any
-     * visit that wait on the patient's choice after a rejection (a declined line that has a
-     * charge line was accepted by the patient as cash).
+     * Billing lines that wait on the payer decision, and lines that wait on the patient's choice
+     * after a rejection (a declined line that has a charge line was accepted by the patient as cash).
      */
     private Set<Long> blockedLineIds(Collection<PatientServiceAndProduct> lines) {
         Map<Long, List<PatientServiceAndProduct>> waitingByEncounter = lines.stream()
@@ -186,12 +182,10 @@ public class DiagnosticPreAuthorizationService {
 
         Set<Long> blocked = new HashSet<>();
         waitingByEncounter.forEach((encounterId, waiting) -> {
-            boolean localApproval = coverageApprovalRoutingService.encounterUsesLocalApproval(encounterId);
             Set<Long> chargedItemIds = activeChargedItemIds(encounterId);
             waiting.stream()
                     .filter(line -> line.getPreAuthorizationStatus() == PreAuthorizationStatus.PENDING_APPROVAL
-                            ? localApproval
-                            : !chargedItemIds.contains(line.getId()))
+                            || !chargedItemIds.contains(line.getId()))
                     .forEach(line -> blocked.add(line.getId()));
         });
         return blocked;

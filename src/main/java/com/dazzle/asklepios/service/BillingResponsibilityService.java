@@ -1072,7 +1072,7 @@ public class BillingResponsibilityService {
      * accepted), stored as the payer share of the request line for this billing line;
      * {@code null} when the line is not partially approved.
      */
-    private BigDecimal partiallyApprovedInsuranceAmount(PatientServiceAndProduct item) {
+    BigDecimal partiallyApprovedInsuranceAmount(PatientServiceAndProduct item) {
         if (!PreAuthorizationResolutionService.isPartiallyApprovedLocally(item)
                 || item.getPreAuthorizationRequestId() == null) {
             return null;

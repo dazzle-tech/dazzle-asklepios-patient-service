@@ -162,6 +162,20 @@ public final class EligibilityContractRules {
         return Optional.empty();
     }
 
+    /**
+     * True when the eligibility contract (Waseel online contract) has a maximum benefit for the line
+     * scope: the payer's own ceiling, which comes before a coverage contract ceiling.
+     */
+    public static boolean hasMaximumBenefit(
+            List<InsuranceBenefitRule> rules,
+            PatientServiceAndProduct line,
+            String siteEligibility
+    ) {
+        return limitsFor(rules, scopeOf(line), visitNetwork(siteEligibility))
+                .stream()
+                .anyMatch(limit -> limit.limitType() == EligibilityLimitType.MAXIMUM_BENEFIT);
+    }
+
     /** The limits that apply to the line: those of its own scope, and the policy limits. */
     public static List<ContractLimit> limitsFor(
             List<InsuranceBenefitRule> rules,

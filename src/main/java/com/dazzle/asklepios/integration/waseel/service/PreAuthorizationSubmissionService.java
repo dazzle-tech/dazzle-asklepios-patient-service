@@ -10,7 +10,9 @@ import com.dazzle.asklepios.domain.PreAuthorizationSupportingInfo;
 import com.dazzle.asklepios.domain.PreAuthorizationTrack;
 import com.dazzle.asklepios.domain.enumeration.PatientActivityType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
+import com.dazzle.asklepios.service.CoverageApprovalRoutingService;
 import com.dazzle.asklepios.service.PatientActivityService;
+import com.dazzle.asklepios.service.eligibility.EligibilityContractRules;
 import com.dazzle.asklepios.domain.enumeration.PaymentStatus;
 import com.dazzle.asklepios.integration.waseel.config.WaseelApiProperties;
 import com.dazzle.asklepios.integration.waseel.event.PreAuthorizationApprovedEvent;
@@ -45,6 +47,7 @@ import org.springframework.web.client.RestClientException;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -74,6 +77,7 @@ public class PreAuthorizationSubmissionService {
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher applicationEventPublisher;
     private final PatientActivityService patientActivityService;
+    private final CoverageApprovalRoutingService coverageApprovalRoutingService;
 
     @Transactional(
             propagation = Propagation.REQUIRES_NEW,
@@ -124,13 +128,89 @@ public class PreAuthorizationSubmissionService {
                         PreAuthorizationStatus.PENDING_APPROVAL
                 )
                 .stream()
-                .filter(item -> Boolean.FALSE.equals(item.getIsBilled()))
-                .filter(item -> item.getPaymentStatus() != PaymentStatus.CANCELLED)
+                .filter(PreAuthorizationSubmissionService::waitsForWaseel)
                 .toList();
     }
 
+    /**
+     * Coverage contract visits sent to Waseel (HYBRID, WASEEL): a dental treatment going to Waseel takes
+     * the visit's default services (consultation, fees) into the same request, as the Waseel eligibility
+     * contract does. A default service not posted yet waits off the account; one already posted (even
+     * reserved or paid) keeps its posting and only waits for the decision, which then refreshes its
+     * shares (a rejected line moves to the patient). Waseel-only visits are unchanged.
+     */
+    private List<PatientServiceAndProduct> withVisitDefaultServices(
+            Long encounterId,
+            List<PatientServiceAndProduct> pendingItems
+    ) {
+        boolean sendsDentalTreatment = pendingItems.stream().anyMatch(EligibilityContractRules::isDentalTreatment);
+        if (!sendsDentalTreatment || !coverageApprovalRoutingService.encounterHasWaseelCoverageContract(encounterId)) {
+            return pendingItems;
+        }
+
+        Long insuranceId = pendingItems.stream()
+                .filter(EligibilityContractRules::isDentalTreatment)
+                .map(PatientServiceAndProduct::getPatientInsuranceId)
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null);
+        List<PatientServiceAndProduct> defaultServices = patientServiceAndProductRepository.findByEncounterId(encounterId)
+                .stream()
+                .filter(line -> joinsDentalRequest(line, insuranceId))
+                .toList();
+        if (defaultServices.isEmpty()) {
+            return pendingItems;
+        }
+
+        defaultServices.forEach(line -> {
+            line.setPreAuthorizationStatus(PreAuthorizationStatus.PENDING_APPROVAL);
+            line.setPreAuthorizationRequired(true);
+            if (!Boolean.TRUE.equals(line.getIsBilled())) {
+                line.setPaymentStatus(PaymentStatus.SKIPPED_PENDING_PRE_AUTH);
+            }
+        });
+        patientServiceAndProductRepository.saveAll(defaultServices);
+        log.info(
+                "[PREAUTH_SUBMIT] Default services join the dental pre-authorization. encounterId={} pspIds={}",
+                encounterId,
+                defaultServices.stream().map(PatientServiceAndProduct::getId).toList()
+        );
+
+        List<PatientServiceAndProduct> withDefaults = new ArrayList<>(pendingItems);
+        withDefaults.addAll(defaultServices);
+        return withDefaults;
+    }
+
+    /** A default service of the visit, under the same insurance, not sent or decided yet. */
+    private static boolean joinsDentalRequest(PatientServiceAndProduct line, Long insuranceId) {
+        if (!EligibilityContractRules.isDefaultService(line)
+                || insuranceId == null
+                || !insuranceId.equals(line.getPatientInsuranceId())
+                || line.getPaymentStatus() == PaymentStatus.CANCELLED
+                || line.isUncoveredCashItem()
+                || Boolean.TRUE.equals(line.getIsExempted())
+                || line.getPreAuthorizationRequestId() != null) {
+            return false;
+        }
+        PreAuthorizationStatus status = line.getPreAuthorizationStatus();
+        return status == null || status == PreAuthorizationStatus.NOT_REQUIRED;
+    }
+
+    /**
+     * A line held off the account, or a posted line the coverage contract sent for approval after
+     * it was billed (it keeps its posting; the decision refreshes its shares).
+     */
+    static boolean waitsForWaseel(PatientServiceAndProduct item) {
+        if (item.getPaymentStatus() == PaymentStatus.CANCELLED) {
+            return false;
+        }
+        return Boolean.FALSE.equals(item.getIsBilled())
+                || Boolean.TRUE.equals(item.getPreAuthorizationRequired());
+    }
+
     private ApprovalResponse executeSubmitIfRequired(Long eligibilityRequestId, Long encounterId) {
-        List<PatientServiceAndProduct> pendingItems = loadUnsubmittedPendingItems(encounterId);
+        List<PatientServiceAndProduct> pendingItems =
+                withVisitDefaultServices(encounterId, loadUnsubmittedPendingItems(encounterId));
 
         if (pendingItems.isEmpty()) {
             log.info(

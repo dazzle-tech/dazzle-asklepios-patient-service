@@ -20,11 +20,13 @@ import com.dazzle.asklepios.repository.PreAuthorizationItemRepository;
 import com.dazzle.asklepios.repository.PreAuthorizationRequestRepository;
 import com.dazzle.asklepios.service.dto.billing.BillingProcessingContext;
 import com.dazzle.asklepios.service.dto.billing.PriceCalculationResult;
+import com.dazzle.asklepios.service.eligibility.EligibilityContractReader;
 import com.dazzle.asklepios.service.helper.PayorHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -69,6 +71,10 @@ class CoverageVisitLimitScenarioTest {
     private PreAuthorizationItemRepository preAuthorizationItemRepository;
     @Mock
     private EncounterInsuranceEligibilityService encounterInsuranceEligibilityService;
+    @Mock
+    private ApplicationEventPublisher applicationEventPublisher;
+    @Mock
+    private EligibilityContractReader eligibilityContractReader;
 
     private final List<PatientServiceAndProduct> visitLines = new ArrayList<>();
 
@@ -92,7 +98,9 @@ class CoverageVisitLimitScenarioTest {
                 patientServiceAndProductRepository,
                 preAuthorizationRequestRepository,
                 preAuthorizationItemRepository,
-                encounterInsuranceEligibilityService
+                encounterInsuranceEligibilityService,
+                applicationEventPublisher,
+                eligibilityContractReader
         );
 
         PatientEncounter encounter = PatientEncounter.builder()

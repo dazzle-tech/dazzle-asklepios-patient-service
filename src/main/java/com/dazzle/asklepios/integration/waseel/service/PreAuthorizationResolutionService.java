@@ -700,14 +700,10 @@ public class PreAuthorizationResolutionService {
             );
         }
 
-        if (requiresPreAuthorizationFromCoverageContract(
-                encounterId,
-                billingItemType,
-                itemId
-        )) {
-            return true;
-        }
-
+        /*
+         * The Waseel online contract decides first (price-list and payor-plan flags);
+         * a coverage contract (HYBRID) then adds its own pre-approval.
+         */
         if (requiresPreAuthorizationFromPriceList(
                 encounterId,
                 billingItemType,
@@ -717,7 +713,15 @@ public class PreAuthorizationResolutionService {
             return true;
         }
 
-        return requiresPreAuthorizationFromPayorPlan(
+        if (requiresPreAuthorizationFromPayorPlan(
+                billingItemType,
+                itemId
+        )) {
+            return true;
+        }
+
+        return requiresPreAuthorizationFromCoverageContract(
+                encounterId,
                 billingItemType,
                 itemId
         );
