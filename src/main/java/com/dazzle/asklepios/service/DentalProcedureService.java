@@ -48,10 +48,12 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
@@ -134,7 +136,7 @@ public class DentalProcedureService {
             setupService = fetchServiceSetup(dto.serviceId());
         }
 
-        DentalProcedure entity = buildDentalProcedure(dto, patient, encounter);
+        DentalProcedure entity = buildDentalProcedure(dto, patient, encounter, setupProcedure);
 
         try {
             List<InsurancePriceListCoverageCheckResult> coverageChecks =
@@ -172,7 +174,7 @@ public class DentalProcedureService {
             DentalProcedure saved = dentalProcedureRepository.saveAndFlush(entity);
 
             List<PatientServiceAndProduct> billingLines =
-                    createBillingLinesPerTooth(saved, setupProcedure, setupService, dto.notes(), dto.surface());
+                    createBillingLinesPerTooth(saved, setupProcedure, setupService, dto.notes(), saved.getSurface());
 
             saved.setPreAuthorizationPending(completeDentalBillingFlow(encounter, billingLines));
 
@@ -191,11 +193,18 @@ public class DentalProcedureService {
         return page;
     }
 
-    /** Each tooth's insurance state from its procedure billing line, read for the whole page at once. */
+    /**
+     * Each tooth's insurance state from its procedure billing line, read for the whole page at once.
+     * A procedure for all teeth has one line with no tooth, shown as one state without a tooth.
+     */
     private void attachToothApprovals(List<DentalProcedure> procedures) {
         if (procedures.isEmpty()) {
             return;
         }
+        Set<Long> allTeethProcedureIds = procedures.stream()
+                .filter(procedure -> procedure.getToothNumbers().isEmpty())
+                .map(DentalProcedure::getId)
+                .collect(Collectors.toSet());
         Map<Long, List<PatientServiceAndProduct>> toothLinesByProcedure = patientServiceAndProductRepository
                 .findByServiceSourceInAndSourceIdIn(
                         List.of(ServiceSource.DENTAL_PROCEDURE),
@@ -203,7 +212,7 @@ public class DentalProcedureService {
                 )
                 .stream()
                 .filter(line -> line.getBillingItemType() == BillingItemTypes.PROCEDURE)
-                .filter(line -> line.getToothNumber() != null)
+                .filter(line -> line.getToothNumber() != null || allTeethProcedureIds.contains(line.getSourceId()))
                 .sorted(Comparator.comparing(PatientServiceAndProduct::getId))
                 .collect(Collectors.groupingBy(PatientServiceAndProduct::getSourceId));
 
@@ -260,14 +269,14 @@ public class DentalProcedureService {
         deleteUnbilledLines(procedureBillingLines);
         deleteUnbilledLines(serviceBillingLines);
 
-        updateDentalProcedureFields(entity, dto);
+        updateDentalProcedureFields(entity, dto, setupProcedure);
 
         try {
             reopenSessionAuditContext.applyOpenSession(ownedEncounterId);
             DentalProcedure updated = dentalProcedureRepository.saveAndFlush(entity);
 
             List<PatientServiceAndProduct> billingLines =
-                    createBillingLinesPerTooth(updated, setupProcedure, setupService, dto.notes(), dto.surface());
+                    createBillingLinesPerTooth(updated, setupProcedure, setupService, dto.notes(), updated.getSurface());
 
             updated.setPreAuthorizationPending(completeDentalBillingFlow(updated.getEncounter(), billingLines));
 
@@ -437,13 +446,14 @@ public class DentalProcedureService {
     private DentalProcedure buildDentalProcedure(
             DentalProcedureCreateDTO dto,
             Patient patient,
-            PatientEncounter encounter
+            PatientEncounter encounter,
+            ProcedureSetupDTO setupProcedure
     ) {
         return DentalProcedure.builder()
                 .patient(patient)
                 .encounter(encounter)
-                .toothNumbers(normalizeToothNumbers(dto.toothNumbers(), patient))
-                .surface(dto.surface())
+                .toothNumbers(teethFor(setupProcedure, dto.toothNumbers(), patient))
+                .surface(surfaceFor(setupProcedure, dto.surface()))
                 .anesthesiaUsed(dto.anesthesiaUsed())
                 .dose(dto.dose())
                 .unit(dto.unit())
@@ -458,9 +468,13 @@ public class DentalProcedureService {
                 .build();
     }
 
-    private void updateDentalProcedureFields(DentalProcedure entity, DentalProcedureUpdateDTO dto) {
-        entity.setToothNumbers(normalizeToothNumbers(dto.toothNumbers(), entity.getPatient()));
-        entity.setSurface(dto.surface());
+    private void updateDentalProcedureFields(
+            DentalProcedure entity,
+            DentalProcedureUpdateDTO dto,
+            ProcedureSetupDTO setupProcedure
+    ) {
+        entity.setToothNumbers(teethFor(setupProcedure, dto.toothNumbers(), entity.getPatient()));
+        entity.setSurface(surfaceFor(setupProcedure, dto.surface()));
         entity.setAnesthesiaUsed(dto.anesthesiaUsed());
         entity.setDose(dto.dose());
         entity.setUnit(dto.unit());
@@ -484,6 +498,8 @@ public class DentalProcedureService {
     /**
      * One procedure line, and one line of its linked service, for each tooth: the setup price is the
      * price of one tooth, and Waseel needs the tooth (bodySite) on every tooth-specific item.
+     * A procedure for all teeth is one line of quantity 1 with no tooth, sent to Waseel without a
+     * bodySite or subSite.
      */
     private List<PatientServiceAndProduct> createBillingLinesPerTooth(
             DentalProcedure dentalProcedure,
@@ -492,8 +508,11 @@ public class DentalProcedureService {
             String notes,
             String surface
     ) {
+        List<String> teeth = dentalProcedure.getToothNumbers().isEmpty()
+                ? Collections.singletonList(null)
+                : dentalProcedure.getToothNumbers();
         List<PatientServiceAndProduct> billingLines = new ArrayList<>();
-        for (String tooth : dentalProcedure.getToothNumbers()) {
+        for (String tooth : teeth) {
             billingLines.add(patientServiceAndProductRepository.saveAndFlush(
                     buildProcedureBillingItem(dentalProcedure, setupProcedure, notes, surface, tooth)));
             if (setupService != null) {
@@ -514,7 +533,7 @@ public class DentalProcedureService {
         BigDecimal unitPrice = setupProcedure.price();
         Long quantity = 1L;
         BigDecimal totalAmount = unitPrice.multiply(BigDecimal.valueOf(quantity));
-        String billingNotes = buildBillingNotesValue(notes, surface, List.of(tooth));
+        String billingNotes = buildBillingNotesValue(notes, surface, tooth == null ? List.of() : List.of(tooth));
 
         PatientServiceAndProduct.PatientServiceAndProductBuilder builder = PatientServiceAndProduct.builder()
                 .patientId(dentalProcedure.getPatient().getId())
@@ -561,7 +580,7 @@ public class DentalProcedureService {
         BigDecimal unitPrice = setupService.price();
         Long quantity = 1L;
         BigDecimal totalAmount = unitPrice.multiply(BigDecimal.valueOf(quantity));
-        String billingNotes = buildBillingNotesValue(notes, surface, List.of(tooth));
+        String billingNotes = buildBillingNotesValue(notes, surface, tooth == null ? List.of() : List.of(tooth));
 
         PatientServiceAndProduct.PatientServiceAndProductBuilder builder = PatientServiceAndProduct.builder()
                 .patientId(dentalProcedure.getPatient().getId())
@@ -669,6 +688,26 @@ public class DentalProcedureService {
         }
         patientServiceAndProductRepository.deleteAll(unbilled);
         patientServiceAndProductRepository.flush();
+    }
+
+    /** A procedure for all teeth takes no teeth; any other needs at least one tooth valid for the patient. */
+    private List<String> teethFor(ProcedureSetupDTO setupProcedure, List<String> toothNumbers, Patient patient) {
+        return setupProcedure.isForAllTeeth() ? new ArrayList<>() : normalizeToothNumbers(toothNumbers, patient);
+    }
+
+    /** A procedure for all teeth takes no surface; any other needs one. */
+    private String surfaceFor(ProcedureSetupDTO setupProcedure, String surface) {
+        if (setupProcedure.isForAllTeeth()) {
+            return null;
+        }
+        if (surface == null) {
+            throw new BadRequestAlertException(
+                    "Surface is required",
+                    "dentalProcedure",
+                    "surfaceRequired"
+            );
+        }
+        return surface;
     }
 
     private List<String> normalizeToothNumbers(List<String> toothNumbers, Patient patient) {
