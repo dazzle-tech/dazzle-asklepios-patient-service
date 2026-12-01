@@ -11,6 +11,7 @@ import com.dazzle.asklepios.service.dto.dentalChart.ChartInventoryResultDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.ChartInventoryUpdateDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.ChartUpdateDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.DentalChartResponseDTO;
+import com.dazzle.asklepios.service.dto.dentalChart.OralFindingsUpdateDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.ProgressNoteDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.ProgressNoteSaveDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.ToothActionCancelDTO;
@@ -86,6 +87,16 @@ public class DentalChartController {
     ) {
         LOG.debug("REST update dental chart id={} payload={}", chartId, dto);
         return ResponseEntity.ok(dentalChartService.updateChart(chartId, dto));
+    }
+
+    /** Saves the intra/extra-oral findings of a visit's chart. */
+    @PutMapping("/charts/{chartId}/oral-findings")
+    public ResponseEntity<DentalChartResponseDTO> updateOralFindings(
+            @PathVariable Long chartId,
+            @Valid @RequestBody OralFindingsUpdateDTO dto
+    ) {
+        LOG.debug("REST update dental chart oral findings id={}", chartId);
+        return ResponseEntity.ok(dentalChartService.updateOralFindings(chartId, dto));
     }
 
     /** Saves one inventory batch (add / remove / replace) with one reason; atomic with its audit rows. */

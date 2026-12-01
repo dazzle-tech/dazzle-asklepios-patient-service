@@ -92,6 +92,14 @@ public class DentalChart extends AbstractAuditingEntity<Long> implements Seriali
     @Column(name = "treatment_plan", columnDefinition = "TEXT")
     private String treatmentPlan;
 
+    /** Intra-oral examination findings for this visit, printed on the dental visit report. */
+    @Column(name = "intra_oral_findings", columnDefinition = "TEXT")
+    private String intraOralFindings;
+
+    /** Extra-oral examination findings for this visit, printed on the dental visit report. */
+    @Column(name = "extra_oral_findings", columnDefinition = "TEXT")
+    private String extraOralFindings;
+
     /**
      * Optimistic lock. Every chart save, including an inventory edit, increments it, so a stale
      * inventory save is rejected whichever path changed the chart in between.

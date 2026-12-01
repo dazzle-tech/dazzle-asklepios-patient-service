@@ -27,6 +27,7 @@ import com.dazzle.asklepios.repository.ToothServiceRepository;
 import com.dazzle.asklepios.service.dto.dentalChart.ChartUpdateDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.DentalChartResponseDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.DentalChartSummaryDTO;
+import com.dazzle.asklepios.service.dto.dentalChart.OralFindingsUpdateDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.DentalChartToothDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.ToothActionDTO;
 import com.dazzle.asklepios.service.dto.dentalChart.ToothActionLogDTO;
@@ -193,6 +194,33 @@ public class DentalChartService {
             );
         }
         return assembleChart(saved);
+    }
+
+    /** Saves only the intra/extra-oral findings, leaving the rest of the chart untouched. */
+    public DentalChartResponseDTO updateOralFindings(Long chartId, OralFindingsUpdateDTO dto) {
+        DentalChart chart = getChart(chartId);
+        chart.setIntraOralFindings(trimToNull(dto.intraOralFindings()));
+        chart.setExtraOralFindings(trimToNull(dto.extraOralFindings()));
+
+        DentalChart saved;
+        try {
+            saved = dentalChartRepository.saveAndFlush(chart);
+        } catch (OptimisticLockingFailureException e) {
+            throw new ConflictAlertException(
+                    "The dental chart was changed by someone else. Refresh the chart and try again.",
+                    ENTITY_NAME,
+                    "chart.stale"
+            );
+        }
+        return assembleChart(saved);
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private DentalChartResponseDTO createChartForEncounter(PatientEncounter encounter) {
@@ -544,6 +572,8 @@ public class DentalChartService {
                 chart.getChartType(),
                 chart.getStatus(),
                 chart.getTreatmentPlan(),
+                chart.getIntraOralFindings(),
+                chart.getExtraOralFindings(),
                 chart.getNumberingSystem(),
                 chart.getAgeRuleId(),
                 chart.getNumberingLabels() != null ? chart.getNumberingMethodId() : null,

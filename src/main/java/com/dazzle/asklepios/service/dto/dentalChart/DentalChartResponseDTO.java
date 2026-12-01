@@ -17,6 +17,8 @@ public record DentalChartResponseDTO(
         DentalChartType chartType,
         DentalChartStatus status,
         String treatmentPlan,
+        String intraOralFindings,
+        String extraOralFindings,
         ToothNumberingSystem numberingSystem,
         Long ageRuleId,
         Long numberingMethodId,
