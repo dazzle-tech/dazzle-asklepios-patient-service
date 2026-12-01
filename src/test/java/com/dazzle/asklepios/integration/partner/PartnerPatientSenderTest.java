@@ -8,6 +8,7 @@ import com.dazzle.asklepios.domain.ApLovValue;
 import com.dazzle.asklepios.domain.NextOfKin;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientDocument;
+import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.domain.PatientPartnerLink;
 import com.dazzle.asklepios.domain.PatientPartnerOutbox;
 import com.dazzle.asklepios.domain.enumeration.BloodGroup;
@@ -19,6 +20,7 @@ import com.dazzle.asklepios.repository.AddressRepository;
 import com.dazzle.asklepios.repository.ApLovValueRepository;
 import com.dazzle.asklepios.repository.NextOfKinRepository;
 import com.dazzle.asklepios.repository.PatientDocumentRepository;
+import com.dazzle.asklepios.repository.PatientInsuranceRepository;
 import com.dazzle.asklepios.repository.PatientPartnerLinkRepository;
 import com.dazzle.asklepios.repository.PatientPartnerOutboxRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
@@ -73,6 +75,7 @@ class PartnerPatientSenderTest {
     private final NextOfKinRepository kin = mock(NextOfKinRepository.class);
     private final CountryHelper countries = mock(CountryHelper.class);
     private final FacilityClient facilities = mock(FacilityClient.class);
+    private final PatientInsuranceRepository insurances = mock(PatientInsuranceRepository.class);
     private final Map<Long, PatientPartnerLink> savedLinks = new HashMap<>();
     private final ObjectMapper json = new ObjectMapper();
     private PartnerProperties properties;
@@ -157,7 +160,8 @@ class PartnerPatientSenderTest {
         });
 
         sender = new PartnerPatientSender(properties, new PartnerPatientMessageBuilder(lovValues, countries),
-                patients, documents, links, outbox, addresses, kin, facilities, json, executor, RestClient.builder());
+                patients, documents, links, outbox, addresses, kin, facilities, insurances, json, executor,
+                RestClient.builder());
     }
 
     @AfterEach
@@ -260,6 +264,33 @@ class PartnerPatientSenderTest {
         assertThatCode(() -> sender.onPatientRegistered(new PatientRegisteredEvent(50001L))).doesNotThrowAnyException();
         assertThat(bodies).hasSize(1);
         assertThat(savedLinks).isEmpty();
+    }
+
+    @Test
+    void sendsTheInsurancePoliciesPrimaryFirst() throws Exception {
+        Patient p = patient(false);
+        when(insurances.findByPatient_IdIn(List.of(50001L))).thenReturn(List.of(
+                PatientInsurance.builder().id(2L).patient(p).payorId(30L).payerName("Second Payer").isPrimary(false)
+                        .build(),
+                PatientInsurance.builder().id(1L).patient(p).payorId(10L).payerName("Bupa Arabia").planId(5L)
+                        .planCode("GOLD").policyNumber("POL-77").memberCardId("MC-1").relationWithSubscriber("self")
+                        .expirationDate(java.time.LocalDate.parse("2027-06-30"))
+                        .patientShare(new java.math.BigDecimal("20")).isPrimary(true).build()));
+
+        sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
+
+        JsonNode m = json.readTree(bodies.get(0));
+        assertThat(m.path("extensions").toString()).contains("insurance");
+        JsonNode first = m.path("insurance").get(0);
+        assertThat(m.path("insurance")).hasSize(2);
+        assertThat(first.path("isPrimary").asBoolean()).isTrue();
+        assertThat(first.path("payer").path("name").asText()).isEqualTo("Bupa Arabia");
+        assertThat(first.path("plan").path("code").asText()).isEqualTo("GOLD");
+        assertThat(first.path("policyNumber").asText()).isEqualTo("POL-77");
+        assertThat(first.path("policyHolder").path("relationWithSubscriber").asText()).isEqualTo("self");
+        assertThat(first.path("expirationDate").asText()).isEqualTo("2027-06-30");
+        assertThat(first.path("limits").path("patientShare").asInt()).isEqualTo(20);
+        assertThat(m.path("insurance").get(1).path("payer").path("name").asText()).isEqualTo("Second Payer");
     }
 
     @Test

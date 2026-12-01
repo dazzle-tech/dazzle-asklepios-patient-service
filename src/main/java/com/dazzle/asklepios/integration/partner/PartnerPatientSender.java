@@ -4,11 +4,13 @@ import com.dazzle.asklepios.client.setup.FacilityClient;
 import com.dazzle.asklepios.client.setup.dto.FacilityDTO;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientDocument;
+import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.domain.PatientPartnerLink;
 import com.dazzle.asklepios.domain.PatientPartnerOutbox;
 import com.dazzle.asklepios.repository.AddressRepository;
 import com.dazzle.asklepios.repository.NextOfKinRepository;
 import com.dazzle.asklepios.repository.PatientDocumentRepository;
+import com.dazzle.asklepios.repository.PatientInsuranceRepository;
 import com.dazzle.asklepios.repository.PatientPartnerLinkRepository;
 import com.dazzle.asklepios.repository.PatientPartnerOutboxRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
@@ -34,6 +36,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -90,13 +93,15 @@ public class PartnerPatientSender {
     /** Facility names already read from setup-service. */
     private final Map<Long, String> facilityNames = new ConcurrentHashMap<>();
     private final FacilityClient facilityClient;
+    private final PatientInsuranceRepository insuranceRepository;
 
     public PartnerPatientSender(PartnerProperties properties, PartnerPatientMessageBuilder builder,
                                 PatientRepository patientRepository, PatientDocumentRepository documentRepository,
                                 PatientPartnerLinkRepository linkRepository,
                                 PatientPartnerOutboxRepository outboxRepository,
                                 AddressRepository addressRepository, NextOfKinRepository nextOfKinRepository,
-                                FacilityClient facilityClient, ObjectMapper objectMapper,
+                                FacilityClient facilityClient, PatientInsuranceRepository insuranceRepository,
+                                ObjectMapper objectMapper,
                                 // Spring Boot's pool; taskScheduler is a TaskExecutor too, so name the one wanted
                                 @Qualifier("applicationTaskExecutor") ObjectProvider<TaskExecutor> executor,
                                 RestClient.Builder restClientBuilder) {
@@ -109,6 +114,7 @@ public class PartnerPatientSender {
         this.addressRepository = addressRepository;
         this.nextOfKinRepository = nextOfKinRepository;
         this.facilityClient = facilityClient;
+        this.insuranceRepository = insuranceRepository;
         this.objectMapper = objectMapper;
         this.executor = executor.getIfAvailable(() -> new SimpleAsyncTaskExecutor("partner-sender-"));
         this.restClientBuilder = restClientBuilder;
@@ -225,7 +231,10 @@ public class PartnerPatientSender {
                         .filter(d -> Boolean.TRUE.equals(d.getIsPrimary())).findFirst().orElse(null);
                 PartnerPatientData data = new PartnerPatientData(patient, primary, documents,
                         addressRepository.findFirstByPatientIdAndIsCurrentTrueOrderByIdDesc(patientId).orElse(null),
-                        nextOfKinRepository.findByPatientId(patientId));
+                        nextOfKinRepository.findByPatientId(patientId),
+                        insuranceRepository.findByPatient_IdIn(List.of(patientId)).stream()
+                                .sorted(Comparator.comparing((PatientInsurance i) -> !Boolean.TRUE.equals(i.getIsPrimary()))
+                                        .thenComparing(PatientInsurance::getId)).toList());
                 PatientPartnerOutbox row = outboxRepository.findByPatientId(patientId).orElse(null);
                 // Ask's own facility (the one the user saved in); the partner maps it on its side.
                 // Saves without a logged-in facility (the mobile app) use the configured default.

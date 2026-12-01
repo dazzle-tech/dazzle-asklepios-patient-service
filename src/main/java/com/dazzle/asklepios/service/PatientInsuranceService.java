@@ -23,6 +23,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.orm.jpa.JpaSystemException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.dazzle.asklepios.integration.partner.PatientUpdatedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
 
@@ -39,6 +41,7 @@ public class PatientInsuranceService {
     private final PayorPlanHelper payorPlanHelper;
     private final NphiesPayerHelper nphiesPayerHelper;
     private final InsuranceRegistrationGuard insuranceRegistrationGuard;
+    private final ApplicationEventPublisher eventPublisher;
 
     public PatientInsuranceService(
             PatientInsuranceRepository patientInsuranceRepository,
@@ -47,8 +50,10 @@ public class PatientInsuranceService {
             PayorHelper payorHelper,
             PayorPlanHelper payorPlanHelper,
             NphiesPayerHelper nphiesPayerHelper,
-            InsuranceRegistrationGuard insuranceRegistrationGuard) {
+            InsuranceRegistrationGuard insuranceRegistrationGuard,
+            ApplicationEventPublisher eventPublisher) {
         this.insuranceRegistrationGuard = insuranceRegistrationGuard;
+        this.eventPublisher = eventPublisher;
         this.patientInsuranceRepository = patientInsuranceRepository;
         this.patientInsuranceCoverageRepository = patientInsuranceCoverageRepository;
         this.patientRepository = patientRepository;
@@ -131,6 +136,7 @@ public class PatientInsuranceService {
 
         try {
             PatientInsurance saved = patientInsuranceRepository.saveAndFlush(entity);
+            eventPublisher.publishEvent(new PatientUpdatedEvent(dto.patientId()));   // partner system gets the change
             LOG.info("[CREATE] PatientInsurance success id={} patientId={} payorId={} planId={} isPrimary={}",
                     saved.getId(), dto.patientId(), dto.payorId(), dto.planId(), Boolean.TRUE.equals(dto.isPrimary()));
             return saved;
@@ -219,6 +225,7 @@ public class PatientInsuranceService {
 
         try {
             PatientInsurance saved = patientInsuranceRepository.saveAndFlush(existing);
+            eventPublisher.publishEvent(new PatientUpdatedEvent(saved.getPatient().getId()));
             LOG.info("[UPDATE] PatientInsurance success id={} patientId={} payorId={} planId={} isPrimary={}",
                     saved.getId(), dto.patientId(), dto.payorId(), dto.planId(), Boolean.TRUE.equals(dto.isPrimary()));
             return saved;
@@ -271,6 +278,7 @@ public class PatientInsuranceService {
 
         long count = patientInsuranceCoverageRepository.countByInsuranceId(id);
         LOG.info("[DELETE] PatientInsurance id={} coveragesCount={}", id, count);
+        Long patientId = patientInsuranceRepository.findById(id).map(i -> i.getPatient().getId()).orElse(null);
 
         if (count > 0 && !deleteCoverages) {
             throw new BadRequestAlertException(
@@ -287,6 +295,9 @@ public class PatientInsuranceService {
             }
             patientInsuranceRepository.deleteById(id);
             patientInsuranceRepository.flush();
+            if (patientId != null) {
+                eventPublisher.publishEvent(new PatientUpdatedEvent(patientId));
+            }
             LOG.info("[DELETE] PatientInsurance success id={}", id);
             return true;
 

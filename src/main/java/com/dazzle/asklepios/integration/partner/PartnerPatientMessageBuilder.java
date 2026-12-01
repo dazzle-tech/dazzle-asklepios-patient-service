@@ -7,6 +7,7 @@ import com.dazzle.asklepios.domain.ApLovValue;
 import com.dazzle.asklepios.domain.NextOfKin;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientDocument;
+import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.repository.ApLovValueRepository;
 import com.dazzle.asklepios.service.helper.CountryHelper;
 import org.springframework.stereotype.Component;
@@ -38,6 +39,7 @@ public class PartnerPatientMessageBuilder {
     public static final String VERSION = "1.0";
 
     public static final String OTHER_DETAILS = "otherDetails";
+    public static final String INSURANCE = "insurance";
 
     private final ApLovValueRepository lovValues;
     private final CountryHelper countries;
@@ -104,9 +106,65 @@ public class PartnerPatientMessageBuilder {
         patient.put("flags", flags);
 
         message.put("patient", patient);
-        message.put("extensions", List.of(OTHER_DETAILS));
+        message.put("extensions", List.of(OTHER_DETAILS, INSURANCE));
         message.put(OTHER_DETAILS, otherDetails(data, lov, countryCache));
+        message.put(INSURANCE, data.insurances().stream().map(PartnerPatientMessageBuilder::insurance).toList());
         return message;
+    }
+
+    /** One insurance policy of the patient (eligibility details and billing coverages are not sent). */
+    private static Map<String, Object> insurance(PatientInsurance i) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", i.getId());
+        m.put("isPrimary", Boolean.TRUE.equals(i.getIsPrimary()));
+        Map<String, Object> payer = new LinkedHashMap<>();
+        payer.put("id", i.getPayorId());
+        payer.put("name", blankToNull(i.getPayerName()));
+        payer.put("nphiesId", blankToNull(i.getPayerNphiesId()));
+        m.put("payer", payer);
+        Map<String, Object> tpa = new LinkedHashMap<>();
+        tpa.put("name", blankToNull(i.getTpaName()));
+        tpa.put("nphiesId", blankToNull(i.getTpaNphiesId()));
+        m.put("tpa", tpa);
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("id", i.getPlanId());
+        plan.put("code", blankToNull(i.getPlanCode()));
+        plan.put("policyClassName", blankToNull(i.getPolicyClassName()));
+        plan.put("networkId", blankToNull(i.getNetworkId()));
+        m.put("plan", plan);
+        m.put("policyNumber", blankToNull(i.getPolicyNumber()));
+        m.put("groupNumber", blankToNull(i.getGroupNumber()));
+        m.put("groupName", blankToNull(i.getGroupName()));
+        m.put("memberCardId", blankToNull(i.getMemberCardId()));
+        m.put("sponsorNumber", blankToNull(i.getSponsorNumber()));
+        m.put("coverageType", blankToNull(i.getCoverageType()));
+        Map<String, Object> holder = new LinkedHashMap<>();
+        holder.put("id", i.getPolicyHolderId());
+        holder.put("name", blankToNull(i.getPolicyHolderName()));
+        holder.put("relationWithSubscriber", blankToNull(i.getRelationWithSubscriber()));
+        m.put("policyHolder", holder);
+        m.put("issueDate", i.getIssueDate() == null ? null : i.getIssueDate().toString());
+        m.put("expirationDate", i.getExpirationDate() == null ? null : i.getExpirationDate().toString());
+        m.put("benefitStartDate", i.getBenefitStartDate() == null ? null : i.getBenefitStartDate().toString());
+        m.put("benefitEndDate", i.getBenefitEndDate() == null ? null : i.getBenefitEndDate().toString());
+        Map<String, Object> limits = new LinkedHashMap<>();
+        limits.put("patientShare", i.getPatientShare());
+        limits.put("maxLimit", i.getMaxLimit());
+        limits.put("defaultCopaymentPercent", i.getDefaultCopaymentPercent());
+        limits.put("defaultMaximumCopayment", i.getDefaultMaximumCopayment());
+        limits.put("gpVisitCopay", i.getGpVisitCopay());
+        limits.put("specialistVisitsLimit", i.getSpecialistVisitsLimit());
+        limits.put("remainingBenefits", i.getRemainingBenefits());
+        limits.put("remainingDeductibles", i.getRemainingDeductibles());
+        m.put("limits", limits);
+        Map<String, Object> eligibility = new LinkedHashMap<>();
+        eligibility.put("status", blankToNull(i.getEligibilityStatus()));
+        eligibility.put("inforce", blankToNull(i.getInforce()));
+        eligibility.put("siteEligibility", blankToNull(i.getSiteEligibility()));
+        eligibility.put("lastCheckedAt", i.getLastEligibilitySyncedAt() == null ? null
+                : i.getLastEligibilitySyncedAt().toString());
+        m.put("eligibility", eligibility);
+        return m;
     }
 
     private Map<String, Object> otherDetails(PartnerPatientData data, Map<String, ApLovValue> lov,
