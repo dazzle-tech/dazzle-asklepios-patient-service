@@ -228,6 +228,8 @@ class PartnerPatientSenderTest {
         assertThat(link.getPartnerPatientId()).isEqualTo("1000002648");
         assertThat(link.getRegistrationNumber()).isEqualTo("202404127");
         assertThat(link.getLastMessageId()).isEqualTo(registered.path("messageId").asText());
+        assertThat(link.getLastPayload()).isEqualTo(bodies.get(0));
+        assertThat(link.getLastResponse()).contains("1000002648");
 
         sender.onPatientUpdated(new PatientUpdatedEvent(50001L));
 
@@ -360,6 +362,8 @@ class PartnerPatientSenderTest {
         assertThat(row.getAttempts()).isEqualTo(1);
         assertThat(row.getLastError()).contains("HTTP 500");
         assertThat(row.getLastAttemptAt()).isNotNull();
+        assertThat(row.getLastPayload()).isEqualTo(bodies.get(bodies.size() - 1));
+        assertThat(row.getLastResponse()).startsWith("HTTP 500");
     }
 
     @Test
