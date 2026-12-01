@@ -184,9 +184,11 @@ public class EncounterExportBuilder {
         if (p == null) {
             return patient;
         }
-        patient.put("id", p.getId());
-        patient.put("targetPatientId", links.findByPatientId(p.getId())
-                .map(PatientPartnerLink::getPartnerPatientId).orElse(null));
+        String partnerId = links.findByPatientId(p.getId()).map(PatientPartnerLink::getPartnerPatientId).orElse(null);
+        // one id for both systems: <Ask id>_<partner id>, or the Ask id alone until the partner accepts the patient
+        patient.put("id", partnerId == null ? String.valueOf(p.getId()) : p.getId() + "_" + partnerId);
+        patient.put("askPatientId", p.getId());
+        patient.put("targetPatientId", partnerId);
         patient.put("mrn", p.getMedicalRecordNumber());
         patient.put("firstName", p.getFirstName());
         patient.put("secondName", p.getSecondName());
