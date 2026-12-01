@@ -33,7 +33,8 @@ import java.util.Map;
 
 /**
  * Writes the JSON of each closed visit to the patient's folder on the shared server:
- * {@code <visit-folder>/<askPatientId>_<partnerPatientId>/ASK_<encounterNumber>.json}.
+ * {@code <visit-folder>/<askPatientId>/<askPatientId>#<partnerPatientId>#<encounterNumber>.json}
+ * (the naming agreed with the partner: one folder per Ask patient, one file per visit).
  * <p>
  * The JSON is built right after the visit is closed (with the user's token, so names from setup are filled) and
  * kept in {@code patient_encounter_export}; the file is written in the background. A visit whose patient the
@@ -164,11 +165,11 @@ public class EncounterExportWriter {
                 String payload = row.getPayload() != null ? row.getPayload()
                         : objectMapper.writeValueAsString(newTransaction.execute(s -> builder.build(encounterId)));
                 Map<String, Object> message = objectMapper.readValue(payload, new TypeReference<LinkedHashMap<String, Object>>() {});
-                String folderName = row.getPatientId() + "_" + partnerId;
+                String askId = String.valueOf(row.getPatientId());
                 setPatientIds(message, row.getPatientId(), partnerId);
 
-                Path dir = Path.of(properties.getVisitFolder()).resolve(safe(folderName));
-                Path file = dir.resolve("ASK_" + safe(visitName(message, encounterId)) + ".json");
+                Path dir = Path.of(properties.getVisitFolder()).resolve(safe(askId));
+                Path file = dir.resolve(fileName(askId, partnerId, visitName(message, encounterId)));
                 String json = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(message);
                 writeAtomically(dir, file, json);
 
@@ -227,6 +228,11 @@ public class EncounterExportWriter {
             return n;
         }
         return String.valueOf(encounterId);
+    }
+
+    /** {@code <askPatientId>#<partnerPatientId>#<encounterNumber>.json}, each part made safe. */
+    static String fileName(String askId, String partnerId, String visit) {
+        return safe(askId) + "#" + safe(partnerId) + "#" + safe(visit) + ".json";
     }
 
     /** Keeps letters, digits, '-' and '_' only, so a value can never leave the folder. */

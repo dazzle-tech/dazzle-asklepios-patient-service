@@ -90,7 +90,7 @@ class EncounterExportWriterTest {
     }
 
     private Path visitFile() {
-        return folder.resolve("1014_88231").resolve("ASK_E00020.json");
+        return folder.resolve("1014").resolve("1014#88231#E00020.json");
     }
 
     @Test
@@ -119,7 +119,7 @@ class EncounterExportWriterTest {
         assertThat(row.getLastError()).isEqualTo(EncounterExportWriter.WAITING_FOR_PARTNER_ID);
         assertThat(row.getAttempts()).isZero();
         assertThat(row.getPayload()).contains("E00020");
-        assertThat(Files.exists(folder.resolve("1014_88231"))).isFalse();
+        assertThat(Files.exists(folder.resolve("1014"))).isFalse();
 
         linkPatient();
         writer.writePending();
@@ -144,7 +144,7 @@ class EncounterExportWriterTest {
     @Test
     void aFailedWriteStaysPendingWithItsError() throws Exception {
         linkPatient();
-        Files.writeString(folder.resolve("1014_88231"), "a file where the folder should be");
+        Files.writeString(folder.resolve("1014"), "a file where the folder should be");
 
         writer.visitClosed(20L);
 
@@ -168,5 +168,6 @@ class EncounterExportWriterTest {
     @Test
     void folderAndFileNamesCannotLeaveTheMainFolder() {
         assertThat(EncounterExportWriter.safe("../../etc/passwd")).isEqualTo("______etc_passwd");
+        assertThat(EncounterExportWriter.fileName("1014", "88/231", "E00020")).isEqualTo("1014#88_231#E00020.json");
     }
 }

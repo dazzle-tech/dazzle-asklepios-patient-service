@@ -55,7 +55,7 @@ public class PartnerProperties {
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
 
-    /** Main folder on the shared server; each closed visit goes to <folder>/<askId>_<partnerId>/ASK_<visit>.json. Empty = off. */
+    /** Main folder on the shared server; each closed visit goes to <folder>/<askId>/<askId>#<partnerId>#<visit>.json. Empty = off. */
     private String visitFolder;
 
     /** How often visits still waiting for their file are tried again. */
