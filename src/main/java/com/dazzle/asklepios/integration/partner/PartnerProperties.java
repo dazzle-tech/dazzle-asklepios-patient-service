@@ -46,12 +46,17 @@ public class PartnerProperties {
     /** Saves of one patient within this window are sent as one message (0 = send each save at once). */
     private long coalesceMs = 15000;
 
+    /** Ask facility sent when a save has no logged-in facility, e.g. registration from the mobile app. */
+    private Long defaultFacilityId = 1L;
+
     private int connectTimeoutMs = 3000;
     private int readTimeoutMs = 10000;
 
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
 
+    public Long getDefaultFacilityId() { return defaultFacilityId; }
+    public void setDefaultFacilityId(Long defaultFacilityId) { this.defaultFacilityId = defaultFacilityId; }
     public boolean isLogPayload() { return logPayload; }
     public void setLogPayload(boolean logPayload) { this.logPayload = logPayload; }
 

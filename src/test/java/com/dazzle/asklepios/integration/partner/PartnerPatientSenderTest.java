@@ -390,6 +390,19 @@ class PartnerPatientSenderTest {
     }
 
     @Test
+    void aSaveWithoutAFacilitySendsTheDefaultFacilityAndAPrivateFlag() throws Exception {
+        patient(false);
+        // registration from the mobile app: no logged-in facility, private flag never set
+        outboxRows.put(50001L, PatientPartnerOutbox.builder().patientId(50001L).build());
+
+        sender.onPatientRegistered(new PatientRegisteredEvent(50001L));
+
+        JsonNode message = json.readTree(bodies.get(0));
+        assertThat(message.path("source").path("facilityId").asLong()).isEqualTo(1L);
+        assertThat(message.path("patient").path("flags").path("isPrivatePatient").isBoolean()).isTrue();
+    }
+
+    @Test
     void logsInOnceAndKeepsTheToken() {
         patient(false);
 

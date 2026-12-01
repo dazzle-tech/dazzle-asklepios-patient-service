@@ -99,7 +99,7 @@ public class PartnerPatientMessageBuilder {
 
         Map<String, Object> flags = new LinkedHashMap<>();
         flags.put("isUnknown", p.getIsUnknown());
-        flags.put("isPrivatePatient", p.getIsPrivatePatient());
+        flags.put("isPrivatePatient", Boolean.TRUE.equals(p.getIsPrivatePatient()));
         flags.put("isVerified", p.getIsVerified());
         patient.put("flags", flags);
 
