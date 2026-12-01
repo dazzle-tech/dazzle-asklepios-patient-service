@@ -10,6 +10,8 @@ public record FacilityDTO(
         String defaultLabDepartmentName,
         Long defaultRadDepartmentId,
         String defaultRadDepartmentName,
+        Long defaultTeleConsultationDepartmentId,
+        String defaultTeleConsultationDepartmentName,
         String timeZone,
         Boolean approvingDiagnosticTestSettlePayment
 ) {
