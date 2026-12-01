@@ -67,6 +67,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -111,6 +112,7 @@ public class ClaimRequestBuilderService {
 
     private final WaseelApiProperties waseelApiProperties;
     private final WaseelClaimClassification waseelClaimClassification;
+    private final com.dazzle.asklepios.service.FollowUpClaimPolicy followUpClaimPolicy;
 
     public record ClaimBuildResult(
             WaseelClaimRequest claimRequest,
@@ -258,6 +260,9 @@ public class ClaimRequestBuilderService {
                     "diagnosis.required"
             );
         }
+
+        // Follow Up Setup: a follow up that must keep the first visit diagnosis
+        followUpClaimPolicy.requireSameDiagnosis(encounter);
 
         Map<Integer, LabTestSource> labTestSources = new LinkedHashMap<>();
         var supportingInfo = ApprovalSupportingInfoMapper.withOnsetCode(
@@ -455,7 +460,18 @@ public class ClaimRequestBuilderService {
 
         WaseelClaimEncounter claimEncounter = buildClaimEncounter(encounter, nphiesId, claimDate, claimSubType);
 
+        preAuthInfo = withFollowUpEpisode(preAuthInfo, encounter, primaryPreAuth);
+
         List<String> preAuthRefNos = collectPreAuthRefNos(preAuths, primaryPreAuth);
+        // Follow Up Setup: approvals of the first visit reused by this follow up are referenced too
+        List<PreAuthorizationRequest> reusedApprovals = followUpClaimPolicy.reusedApprovals(encounter).stream()
+                .filter(this::isUsablePreAuthorization)
+                .toList();
+        if (!reusedApprovals.isEmpty()) {
+            Set<String> refs = new LinkedHashSet<>(preAuthRefNos);
+            reusedApprovals.forEach(p -> addPreAuthRef(refs, p));
+            preAuthRefNos = new ArrayList<>(refs);
+        }
 
         String episodeId = preAuthInfo.episodeId();
         String provClaimNo = buildProvClaimNo(episodeId, encounter, insuranceInvoice);
@@ -886,6 +902,50 @@ public class ClaimRequestBuilderService {
                 ? String.valueOf(encounter.getId())
                 : encounter.getEncounterNumber();
         return "CLM-" + encounterNo + "-" + invoice.getId() + "-" + System.currentTimeMillis();
+    }
+
+    /**
+     * Follow Up Setup (CLAIM_MODE = SAME_EPISODE): a follow up claim without its own pre-authorization episode
+     * is sent under the first visit episode (the episode of its pre-authorization, else its encounter number),
+     * so the payer sees it linked to the first visit.
+     */
+    private WaseelClaimPreAuthorizationInfo withFollowUpEpisode(
+            WaseelClaimPreAuthorizationInfo info,
+            PatientEncounter encounter,
+            PreAuthorizationRequest primaryPreAuth
+    ) {
+        if (primaryPreAuth != null && primaryPreAuth.getEpisodeId() != null && !primaryPreAuth.getEpisodeId().isBlank()) {
+            return info;
+        }
+        Optional<PatientEncounter> firstVisit = followUpClaimPolicy.sharedEpisodeIndexVisit(encounter);
+        if (firstVisit.isEmpty()) {
+            return info;
+        }
+        String firstVisitEpisode = followUpClaimPolicy.preAuthorizationsOf(firstVisit.get().getId()).stream()
+                .map(PreAuthorizationRequest::getEpisodeId)
+                .filter(id -> id != null && !id.isBlank())
+                .findFirst()
+                .orElseGet(() -> resolveEpisodeId(firstVisit.get()));
+        log.info("[CLAIM_BUILD] Follow up encounterId={} claimed under first visit episode {} (encounterId={})",
+                encounter.getId(), firstVisitEpisode, firstVisit.get().getId());
+        return new WaseelClaimPreAuthorizationInfo(
+                info.dateOrdered(),
+                info.type(),
+                info.subType(),
+                info.payeeId(),
+                info.payeeType(),
+                info.eligibilityOfflineId(),
+                info.eligibilityOfflineDate(),
+                info.eligibilityResponseId(),
+                info.billableStart(),
+                info.billableEnd(),
+                info.preAuthResponseId(),
+                info.preAuthIdentifierUrl(),
+                info.eligibilityResponseUrl(),
+                info.preAuthOfflineDate(),
+                firstVisitEpisode,
+                info.accountingPeriod()
+        );
     }
 
     private String resolveEpisodeId(PatientEncounter encounter) {

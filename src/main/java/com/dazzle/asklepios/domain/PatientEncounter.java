@@ -103,6 +103,17 @@ public class PatientEncounter extends AbstractAuditingEntity<Long> implements Se
     })
     private PatientEncounter followUpEncounter;
 
+    /** Follow up episode this visit belongs to (set when a follow up setup applied). */
+    @Column(name = "follow_up_episode_id")
+    private Long followUpEpisodeId;
+
+    /**
+     * Number of this follow up in its episode (1 = first follow up). Null for a follow up outside the
+     * Follow Up Setup rules (e.g. after the period): medically linked to the episode, billed as a regular visit.
+     */
+    @Column(name = "follow_up_number")
+    private Integer followUpNumber;
+
     @NotNull
     @Enumerated(EnumType.STRING)
     @Column(name = "priority", nullable = false, length = 50)
@@ -259,5 +270,11 @@ public class PatientEncounter extends AbstractAuditingEntity<Long> implements Se
             default ->
                     EncounterStatus.IN_PROGRESS;
         };
+    }
+
+    /** The Follow Up Setup rules (consultation fee, patient share, approvals, claim) apply to this visit. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean isUnderFollowUpRules() {
+        return followUpEpisodeId != null && followUpNumber != null;
     }
 }

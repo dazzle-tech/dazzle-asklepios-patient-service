@@ -85,7 +85,6 @@ public class DefaultServicePreparationService {
     private final EncounterTreatmentAdvanceService encounterTreatmentAdvanceService;
     private final PatientItemPricingApplicationService patientItemPricingApplicationService;
     private final InsurancePriceListCoverageService insurancePriceListCoverageService;
-    private final FollowUpReviewDefaultServicePolicy followUpReviewDefaultServicePolicy;
     private final InsuranceVisitEligibilityGuard insuranceVisitEligibilityGuard;
     private final EncounterDefaultProcedureService encounterDefaultProcedureService;
     private final UserRepository userRepository;
@@ -116,31 +115,11 @@ public class DefaultServicePreparationService {
 
         PatientInsurance insurance;
         BillingCoverageType coverageType;
-        var inheritedCoverage =
-                followUpReviewDefaultServicePolicy.coverageMatchingCompletedVisit(
-                        encounter
-                );
-        if (inheritedCoverage.isPresent()) {
-            coverageType = inheritedCoverage.get().coverageType();
-            insurance = coverageType == BillingCoverageType.INSURANCE
-                    ? loadPatientInsurance(
-                            request.patientId(),
-                            inheritedCoverage.get().patientInsuranceId()
-                    )
-                    : null;
-            LOG.info(
-                    "[PREPARE_DEFAULT_SERVICES] Follow-up within {} days of completed visit {}. "
-                            + "Using original coverageType={} patientInsuranceId={}",
-                    FollowUpReviewDefaultServicePolicy.REVIEW_WINDOW_DAYS,
-                    inheritedCoverage.get().previousEncounterId(),
-                    coverageType,
-                    insurance == null ? null : insurance.getId()
-            );
-        } else {
-            insurance = resolveInsurance(request);
-            coverageType = request.coverageType();
-        }
-        if (inheritedCoverage.isEmpty() && coverageType == BillingCoverageType.SELF_PAY) {
+        // The coverage chosen in Payment is used as it is; a follow up whose coverage differs from its first
+        // visit is billed as a regular visit (FollowUpBillingPolicy checks the coverage).
+        insurance = resolveInsurance(request);
+        coverageType = request.coverageType();
+        if (coverageType == BillingCoverageType.SELF_PAY) {
             PatientInsurance linkedInsurance =
                     encounterCoverageService.findLinkedInsurance(encounter);
             if (linkedInsurance != null) {
@@ -168,42 +147,19 @@ public class DefaultServicePreparationService {
                 insurance == null ? null : insurance.getId()
         );
 
-        boolean skipDefaultServices =
-                followUpReviewDefaultServicePolicy.shouldSkipDefaultServices(
-                        encounter
-                );
-
-        if (skipDefaultServices) {
-            LOG.info(
-                    "[PREPARE_DEFAULT_SERVICES] Skipping default services for "
-                            + "follow-up review within {} days. encounterId={} previousEncounterId={}",
-                    FollowUpReviewDefaultServicePolicy.REVIEW_WINDOW_DAYS,
-                    encounterId,
-                    encounter.getFollowUpEncounter() == null
-                            ? null
-                            : encounter.getFollowUpEncounter().getId()
-            );
-        }
-
+        // Follow up visits are billed like any visit: the Follow Up Setup consultation fee (free / discount)
+        // is applied by pricing (BillingPricingInputFactory), so the services show with their discount.
         List<PrepareDefaultServiceItem> orderedItems =
-                skipDefaultServices
-                        ? List.of()
-                        : request.items()
-                                .stream()
-                                .sorted(Comparator.comparing(
-                                        PrepareDefaultServiceItem::sequence
-                                ))
-                                .toList();
+                request.items()
+                        .stream()
+                        .sorted(Comparator.comparing(PrepareDefaultServiceItem::sequence))
+                        .toList();
 
         List<PrepareDefaultProcedureItem> orderedProcedures =
-                skipDefaultServices
-                        ? List.of()
-                        : request.defaultProcedures()
-                                .stream()
-                                .sorted(Comparator.comparing(
-                                        PrepareDefaultProcedureItem::sequence
-                                ))
-                                .toList();
+                request.defaultProcedures()
+                        .stream()
+                        .sorted(Comparator.comparing(PrepareDefaultProcedureItem::sequence))
+                        .toList();
 
         if (coverageType == BillingCoverageType.INSURANCE) {
             List<InsurancePriceListCoverageCheckResult> coverageChecks =
@@ -397,8 +353,6 @@ public class DefaultServicePreparationService {
         String message =
                 hasPendingPreAuth
                         ? "This service needs pre-authorization. It was sent to the pre-authorization page and shows as pending pre-authorization on the ledger account."
-                        : skipDefaultServices
-                        ? "Follow-up review within 14 days. Default services were not billed."
                         : nothingToBill
                                 ? "Encounter billing completed. No default services to bill."
                                 : processed

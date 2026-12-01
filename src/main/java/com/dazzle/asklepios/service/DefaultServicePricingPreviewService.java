@@ -63,7 +63,6 @@ public class DefaultServicePricingPreviewService {
     private final BillingPricingService billingPricingService;
     private final InsurancePatientShareCalculator insurancePatientShareCalculator;
     private final EncounterCoverageService encounterCoverageService;
-    private final FollowUpReviewDefaultServicePolicy followUpReviewDefaultServicePolicy;
     private final CoveragePreApprovalLimitService coveragePreApprovalLimitService;
     private final EligibilityContractApprovalService eligibilityContractApprovalService;
     private final EncounterDefaultProcedureService encounterDefaultProcedureService;
@@ -83,31 +82,10 @@ public class DefaultServicePricingPreviewService {
         );
         BillingCoverageType coverageType;
         PatientInsurance insurance;
-        var inheritedCoverage =
-                followUpReviewDefaultServicePolicy.coverageMatchingCompletedVisit(
-                        encounter
-                );
-        if (inheritedCoverage.isPresent()) {
-            coverageType = inheritedCoverage.get().coverageType();
-            insurance = coverageType == BillingCoverageType.INSURANCE
-                    ? loadPatientInsurance(
-                            request.patientId(),
-                            inheritedCoverage.get().patientInsuranceId()
-                    )
-                    : null;
-            LOG.info(
-                    "[PREVIEW_PRICING] Follow-up within {} days of completed visit {}. "
-                            + "Using original coverageType={} patientInsuranceId={}",
-                    FollowUpReviewDefaultServicePolicy.REVIEW_WINDOW_DAYS,
-                    inheritedCoverage.get().previousEncounterId(),
-                    coverageType,
-                    insurance == null ? null : insurance.getId()
-            );
-        } else {
-            coverageType = request.coverageType();
-            insurance = resolveInsurance(request);
-        }
-        if (inheritedCoverage.isEmpty() && coverageType == BillingCoverageType.SELF_PAY) {
+        // The coverage chosen in Payment is used as it is (see DefaultServicePreparationService).
+        coverageType = request.coverageType();
+        insurance = resolveInsurance(request);
+        if (coverageType == BillingCoverageType.SELF_PAY) {
             PatientInsurance linkedInsurance =
                     encounterCoverageService.findLinkedInsurance(encounter);
             if (linkedInsurance != null) {
@@ -124,35 +102,10 @@ public class DefaultServicePricingPreviewService {
 
         VisitMaxLimitTracker visitMaxLimitTracker =
                 insurancePatientShareCalculator.createVisitMaxLimitTracker(
-                        insurance
+                        insurance,
+                        BigDecimal.ZERO,
+                        encounterId
                 );
-
-        if (followUpReviewDefaultServicePolicy.shouldSkipDefaultServices(encounter)) {
-            LOG.info(
-                    "[PREVIEW_PRICING] Skipping default-service preview for "
-                            + "follow-up review within {} days. encounterId={} previousEncounterId={}",
-                    FollowUpReviewDefaultServicePolicy.REVIEW_WINDOW_DAYS,
-                    encounterId,
-                    encounter.getFollowUpEncounter() == null
-                            ? null
-                            : encounter.getFollowUpEncounter().getId()
-            );
-
-            return new PreviewDefaultServicesPricingResult(
-                    request.patientId(),
-                    encounterId,
-                    request.facilityId(),
-                    coverageType,
-                    insurance == null ? null : insurance.getId(),
-                    request.currency(),
-                    BigDecimal.ZERO,
-                    BigDecimal.ZERO,
-                    BigDecimal.ZERO,
-                    BigDecimal.ZERO,
-                    List.of(),
-                    List.of()
-            );
-        }
 
         List<PrepareDefaultServiceItem> orderedItems =
                 request.items()

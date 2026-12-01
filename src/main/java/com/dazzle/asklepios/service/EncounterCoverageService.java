@@ -41,7 +41,7 @@ public class EncounterCoverageService {
     private final PatientServiceAndProductRepository patientServiceAndProductRepository;
     private final EncounterInsuranceEligibilityService encounterInsuranceEligibilityService;
     private final EncounterPreAuthorizationSyncService encounterPreAuthorizationSyncService;
-    private final FollowUpReviewDefaultServicePolicy followUpReviewDefaultServicePolicy;
+    private final FollowUpCoveragePolicy followUpCoveragePolicy;
     private final InsuranceRegistrationGuard insuranceRegistrationGuard;
 
     /**
@@ -78,18 +78,21 @@ public class EncounterCoverageService {
         BillingCoverageType coverageType;
         Long patientInsuranceId;
         PaymentTypes paymentTypes;
-        Optional<FollowUpReviewDefaultServicePolicy.InheritedVisitCoverage> inheritedCoverage =
-                followUpReviewDefaultServicePolicy.coverageMatchingCompletedVisit(encounter);
-        if (inheritedCoverage.isPresent()) {
-            coverageType = inheritedCoverage.get().coverageType();
-            patientInsuranceId = inheritedCoverage.get().patientInsuranceId();
+        coverageType = resolveCoverageType(encounter, payment);
+        patientInsuranceId = resolvePatientInsuranceId(encounter, payment);
+        paymentTypes = payment == null ? null : payment.getPaymentTypes();
+
+        // Nothing chosen yet on a follow up: suggest the first visit coverage (the user can change it in Payment)
+        Optional<FollowUpCoveragePolicy.InheritedVisitCoverage> suggested =
+                encounter.getCoverageType() == null && payment == null
+                        ? followUpCoveragePolicy.coverageMatchingCompletedVisit(encounter)
+                        : Optional.empty();
+        if (suggested.isPresent()) {
+            coverageType = suggested.get().coverageType();
+            patientInsuranceId = suggested.get().patientInsuranceId();
             paymentTypes = coverageType == BillingCoverageType.INSURANCE
                     ? PaymentTypes.INSURANCE_PLAN
                     : PaymentTypes.CASH;
-        } else {
-            coverageType = resolveCoverageType(encounter, payment);
-            patientInsuranceId = resolvePatientInsuranceId(encounter, payment);
-            paymentTypes = payment == null ? null : payment.getPaymentTypes();
         }
         boolean insuranceVisit = coverageType == BillingCoverageType.INSURANCE;
 
@@ -115,8 +118,7 @@ public class EncounterCoverageService {
             UpdateEncounterCoverageRequest request
     ) {
         PatientEncounter encounter = getEncounter(encounterId);
-        UpdateEncounterCoverageRequest effectiveRequest =
-                coverageRequestForFollowUp(encounter, request);
+        UpdateEncounterCoverageRequest effectiveRequest = request;
         validateCoverageRequest(encounter, effectiveRequest);
 
         encounter.setCoverageType(effectiveRequest.coverageType());
@@ -174,13 +176,6 @@ public class EncounterCoverageService {
             return;
         }
 
-        Optional<FollowUpReviewDefaultServicePolicy.InheritedVisitCoverage> inheritedCoverage =
-                followUpReviewDefaultServicePolicy.coverageMatchingCompletedVisit(encounter);
-        if (inheritedCoverage.isPresent()) {
-            coverageType = inheritedCoverage.get().coverageType();
-            patientInsuranceId = inheritedCoverage.get().patientInsuranceId();
-        }
-
         if (coverageType == null) {
             return;
         }
@@ -205,35 +200,6 @@ public class EncounterCoverageService {
                 coverageType,
                 encounter.getPatientInsuranceId()
         );
-    }
-
-    private UpdateEncounterCoverageRequest coverageRequestForFollowUp(
-            PatientEncounter encounter,
-            UpdateEncounterCoverageRequest request
-    ) {
-        return followUpReviewDefaultServicePolicy
-                .coverageMatchingCompletedVisit(encounter)
-                .map(inherited -> {
-                    if (request.coverageType() != inherited.coverageType()
-                            || !Objects.equals(
-                                    request.patientInsuranceId(),
-                                    inherited.patientInsuranceId()
-                            )) {
-                        LOG.info(
-                                "[ENCOUNTER_COVERAGE] Follow-up within {} days of completed visit {}. "
-                                        + "Keeping original coverageType={} patientInsuranceId={}",
-                                FollowUpReviewDefaultServicePolicy.REVIEW_WINDOW_DAYS,
-                                inherited.previousEncounterId(),
-                                inherited.coverageType(),
-                                inherited.patientInsuranceId()
-                        );
-                    }
-                    return new UpdateEncounterCoverageRequest(
-                            inherited.coverageType(),
-                            inherited.patientInsuranceId()
-                    );
-                })
-                .orElse(request);
     }
 
     private PatientEncounter getEncounter(Long encounterId) {

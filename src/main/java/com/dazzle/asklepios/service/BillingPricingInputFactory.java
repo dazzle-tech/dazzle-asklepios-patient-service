@@ -4,6 +4,7 @@ import com.dazzle.asklepios.client.setup.dto.BillingPricingResolveResponse;
 import com.dazzle.asklepios.domain.PatientServiceAndProduct;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingPriceSource;
 import com.dazzle.asklepios.domain.enumeration.billing.CalculationOrder;
+import com.dazzle.asklepios.domain.enumeration.billing.DiscountType;
 import com.dazzle.asklepios.domain.enumeration.billing.PricingSource;
 import com.dazzle.asklepios.domain.enumeration.billing.RoundingModeType;
 import com.dazzle.asklepios.service.dto.billing.BillingPricingInput;
@@ -19,6 +20,15 @@ public class BillingPricingInputFactory {
     private static final String ENTITY_NAME =
             "billingPricingInput";
 
+    private static final org.slf4j.Logger LOG =
+            org.slf4j.LoggerFactory.getLogger(BillingPricingInputFactory.class);
+
+    private final FollowUpBillingPolicy followUpBillingPolicy;
+
+    public BillingPricingInputFactory(FollowUpBillingPolicy followUpBillingPolicy) {
+        this.followUpBillingPolicy = followUpBillingPolicy;
+    }
+
     public BillingPricingInput create(
             PatientServiceAndProduct item,
             ResolvedBillingPrice resolvedPrice
@@ -28,17 +38,84 @@ public class BillingPricingInputFactory {
                 resolvedPrice
         );
 
-        if (resolvedPrice.resolvedFromPriceList()) {
-            return createFromPriceList(
-                    item,
-                    resolvedPrice
-            );
+        BillingPricingInput input = resolvedPrice.resolvedFromPriceList()
+                ? createFromPriceList(item, resolvedPrice)
+                : createFromSetupFallback(item, resolvedPrice);
+
+        return applyFollowUpDiscount(item, input);
+    }
+
+    /**
+     * Follow Up Setup discount (consultation tier or service discount) on follow up visits.
+     * When the price list already gives a discount, the bigger of the two is kept.
+     */
+    private BillingPricingInput applyFollowUpDiscount(
+            PatientServiceAndProduct item,
+            BillingPricingInput input
+    ) {
+        var followUp = followUpBillingPolicy.discountFor(item);
+        if (followUp.isEmpty()) {
+            return input;
         }
 
-        return createFromSetupFallback(
-                item,
-                resolvedPrice
+        BigDecimal gross = defaultZero(input.unitPrice()).multiply(defaultZero(input.quantity()));
+        BigDecimal followUpAmount = discountAmount(gross, followUp.get().type(), followUp.get().value(), followUp.get().value());
+        BigDecimal currentAmount = discountAmount(gross, input.discountType(), input.discountRate(), input.configuredDiscountAmount());
+        if (followUpAmount.compareTo(currentAmount) <= 0) {
+            return input;
+        }
+
+        boolean percentage = followUp.get().type() == DiscountType.PERCENTAGE;
+        LOG.info("[FOLLOW_UP] {} itemId={} encounterId={} discount={} (was {})",
+                followUp.get().reason(), item.getId(), item.getEncounterId(), followUpAmount, currentAmount);
+
+        return new BillingPricingInput(
+                input.priceListId(),
+                input.priceListItemId(),
+                input.priceListCode(),
+                input.priceListName(),
+                input.priceListItemCode(),
+                input.pricingVersion(),
+                input.priceSource(),
+                input.setupSourceId(),
+                input.quantity(),
+                input.unitPrice(),
+                input.setupUnitPrice(),
+                null,
+                followUp.get().type(),
+                percentage ? followUp.get().value().min(BigDecimal.valueOf(100)) : BigDecimal.ZERO,
+                percentage ? BigDecimal.ZERO : followUpAmount,
+                input.taxId(),
+                input.taxType(),
+                input.taxCalculationType(),
+                input.taxRate(),
+                input.taxFixedAmount(),
+                input.taxApplyOnPatientCopayment(),
+                input.taxApplyOnClaimShare(),
+                input.currency(),
+                input.pricingSource(),
+                input.calculationOrder(),
+                input.roundingMode(),
+                input.roundingScale(),
+                input.itemCode(),
+                input.itemName()
         );
+    }
+
+    /** Discount amount on gross, never more than gross. */
+    private BigDecimal discountAmount(
+            BigDecimal gross,
+            DiscountType type,
+            BigDecimal rate,
+            BigDecimal fixedAmount
+    ) {
+        if (type == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal amount = type == DiscountType.PERCENTAGE
+                ? gross.multiply(defaultZero(rate)).divide(BigDecimal.valueOf(100), 4, java.math.RoundingMode.HALF_UP)
+                : defaultZero(fixedAmount);
+        return amount.min(gross).max(BigDecimal.ZERO);
     }
 
     private BillingPricingInput createFromPriceList(

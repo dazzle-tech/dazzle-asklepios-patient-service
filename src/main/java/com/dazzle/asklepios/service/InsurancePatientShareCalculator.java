@@ -48,6 +48,7 @@ public class InsurancePatientShareCalculator {
     private final PayorHelper payorHelper;
     private final CoverageContractShareService coverageContractShareService;
     private final EligibilityContractReader eligibilityContractReader;
+    private final FollowUpBillingPolicy followUpBillingPolicy;
 
     public InsuranceSplit calculateSplit(
             PatientInsurance insurance,
@@ -238,6 +239,29 @@ public class InsurancePatientShareCalculator {
         return VisitMaxLimitTracker.withConsumed(
                 resolveVisitMaxLimit(insurance),
                 alreadyConsumedPatientShare
+        );
+    }
+
+    /**
+     * Visit max-limit pool of one encounter. On a follow up visit of a Follow Up Setup episode the pool
+     * follows the episode rules: no patient share (charged once per episode), or one max-limit balance
+     * shared by all the visits of the episode.
+     */
+    public VisitMaxLimitTracker createVisitMaxLimitTracker(
+            PatientInsurance insurance,
+            BigDecimal alreadyConsumedPatientShare,
+            Long encounterId
+    ) {
+        if (followUpBillingPolicy.waivesPatientShare(encounterId, insurance)) {
+            LOG.info("[INSURANCE] Follow up visit without patient share (charged once per episode) encounterId={}",
+                    encounterId);
+            return VisitMaxLimitTracker.waived();
+        }
+        BigDecimal usedByEpisode =
+                followUpBillingPolicy.patientShareUsedByOtherEpisodeVisits(encounterId, insurance);
+        return createVisitMaxLimitTracker(
+                insurance,
+                money(alreadyConsumedPatientShare).add(usedByEpisode)
         );
     }
 
@@ -553,19 +577,23 @@ public class InsurancePatientShareCalculator {
             PatientInsurance insurance,
             PatientServiceAndProduct item
     ) {
+        Long encounterId = item == null ? null : item.getEncounterId();
+        if (followUpBillingPolicy.waivesPatientShare(encounterId, insurance)) {
+            return VisitMaxLimitTracker.waived();
+        }
+
         BigDecimal visitMax = resolveVisitMaxLimit(insurance);
         if (visitMax == null) {
             return VisitMaxLimitTracker.unbounded();
         }
 
-        Long encounterId = item == null ? null : item.getEncounterId();
         Long excludeItemId = item == null ? null : item.getId();
         BigDecimal consumed =
                 consumedVisitPatientShare(
                         insurance,
                         encounterId,
                         excludeItemId
-                );
+                ).add(followUpBillingPolicy.patientShareUsedByOtherEpisodeVisits(encounterId, insurance));
 
         return VisitMaxLimitTracker.withConsumed(visitMax, consumed);
     }
