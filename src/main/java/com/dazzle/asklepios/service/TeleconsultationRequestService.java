@@ -12,6 +12,8 @@ import com.dazzle.asklepios.domain.enumeration.AppointmentStatus;
 import com.dazzle.asklepios.domain.enumeration.BookingMode;
 import com.dazzle.asklepios.domain.enumeration.EncounterPriority;
 import com.dazzle.asklepios.domain.enumeration.EncounterReason;
+import com.dazzle.asklepios.client.notification.dto.NotificationResolvedRecipientDTO;
+import com.dazzle.asklepios.domain.enumeration.notification.NotificationCode;
 import com.dazzle.asklepios.domain.enumeration.TeleconsultationPriority;
 import com.dazzle.asklepios.domain.enumeration.TeleconsultationRequestStatus;
 import com.dazzle.asklepios.domain.enumeration.TemplateType;
@@ -21,12 +23,14 @@ import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.repository.TeleconsultationCallLogRepository;
 import com.dazzle.asklepios.repository.TeleconsultationRequestRepository;
+import com.dazzle.asklepios.security.AuthoritiesConstants;
 import com.dazzle.asklepios.security.SecurityUtils;
 import com.dazzle.asklepios.service.dto.patientEncounter.PatientEncounterCreateDTO;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationProgressNoteDTO;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationReasonDTO;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationRequestCreateDTO;
 import com.dazzle.asklepios.service.helper.DepartmentHelper;
+import com.dazzle.asklepios.service.helper.NotificationHelper;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import com.dazzle.asklepios.web.rest.errors.NotFoundAlertException;
 import com.dazzle.asklepios.web.rest.vm.teleconsultation.TeleconsultationCallLogVM;
@@ -36,10 +40,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -48,6 +54,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 @Transactional
 public class TeleconsultationRequestService {
 
@@ -62,6 +69,7 @@ public class TeleconsultationRequestService {
     private final PatientEncounterService patientEncounterService;
     private final FacilityClient facilityClient;
     private final DepartmentHelper departmentHelper;
+    private final NotificationHelper notificationHelper;
 
     public TeleconsultationRequestVM create(TeleconsultationRequestCreateDTO dto) {
         Patient patient = patientRepository.findById(dto.patientId())
@@ -91,7 +99,9 @@ public class TeleconsultationRequestService {
         request.setStatus(TeleconsultationRequestStatus.REQUESTED);
         request.setRequestedAt(Instant.now());
         request.setRequestedBy(currentUsername());
-        return toVm(requestRepository.save(request));
+        TeleconsultationRequest saved = requestRepository.save(request);
+        notifyRequestCreated(saved, department, patient);
+        return toVm(saved);
     }
 
     @Transactional(readOnly = true)
@@ -100,10 +110,11 @@ public class TeleconsultationRequestService {
             TeleconsultationRequestStatus status,
             TeleconsultationPriority priority,
             String patientName,
+            Long departmentId,
             Pageable pageable
     ) {
         Page<TeleconsultationRequest> page = requestRepository.findAll(
-                searchSpec(facilityId, status, priority, patientName),
+                searchSpec(facilityId, status, priority, patientName, departmentId),
                 pageable
         );
         Map<Long, PatientEncounter> encounters = encountersById(page.getContent());
@@ -301,6 +312,69 @@ public class TeleconsultationRequestService {
                 });
     }
 
+    private void notifyRequestCreated(
+            TeleconsultationRequest request,
+            DepartmentDTO department,
+            Patient patient
+    ) {
+        try {
+            boolean staffCaller = isStaffCaller();
+            String login = staffCaller ? SecurityUtils.getCurrentUserLogin().orElse(null) : null;
+            Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule =
+                    notificationHelper.resolveRecipients(
+                            request.getDepartmentId(),
+                            login,
+                            staffCaller ? request.getRequestedBy() : null,
+                            patient,
+                            null,
+                            !staffCaller
+                    );
+            notificationHelper.sendNotification(
+                    request.getFacilityId(),
+                    NotificationCode.TELECONSULTATION_REQUEST_CREATED,
+                    recipientsByRule,
+                    requestNotificationData(request, department, patient),
+                    "TELECONSULTATION_REQUEST",
+                    request.getId()
+            );
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Failed to send teleconsultation request notification. requestId={}, error={}",
+                    request != null ? request.getId() : null,
+                    e.getMessage()
+            );
+        }
+    }
+
+    private boolean isStaffCaller() {
+        if (SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.PATIENT)) {
+            return false;
+        }
+        return SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.USER)
+                || SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN);
+    }
+
+    private Map<String, Object> requestNotificationData(
+            TeleconsultationRequest request,
+            DepartmentDTO department,
+            Patient patient
+    ) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        String patientName = patient == null
+                ? ""
+                : ((patient.getFirstName() == null ? "" : patient.getFirstName()) + " "
+                + (patient.getLastName() == null ? "" : patient.getLastName())).trim();
+        data.put("patient_name", patientName);
+        data.put("patient_mrn", patient == null || patient.getMedicalRecordNumber() == null
+                ? ""
+                : patient.getMedicalRecordNumber());
+        data.put("department_name", department == null || department.name() == null ? "" : department.name());
+        data.put("chief_complaint", request.getChiefComplaint() == null ? "" : request.getChiefComplaint());
+        data.put("priority", request.getPriority() == TeleconsultationPriority.URGENT ? "Urgent" : "Normal");
+        data.put("request_id", request.getId());
+        return data;
+    }
+
     private Long defaultTeleconsultationDepartmentId(Long facilityId) {
         FacilityDTO facility = facilityClient.getFacility(facilityId);
         if (facility == null || facility.defaultTeleConsultationDepartmentId() == null) {
@@ -370,7 +444,8 @@ public class TeleconsultationRequestService {
             Long facilityId,
             TeleconsultationRequestStatus status,
             TeleconsultationPriority priority,
-            String patientName
+            String patientName,
+            Long departmentId
     ) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
@@ -380,6 +455,9 @@ public class TeleconsultationRequestService {
             }
             if (priority != null) {
                 predicates.add(cb.equal(root.get("priority"), priority));
+            }
+            if (departmentId != null) {
+                predicates.add(cb.equal(root.get("departmentId"), departmentId));
             }
             if (patientName != null && !patientName.isBlank()) {
                 String like = "%" + patientName.trim().toLowerCase() + "%";

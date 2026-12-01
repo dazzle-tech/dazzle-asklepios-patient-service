@@ -45,6 +45,7 @@ public class TeleconsultationRequestController {
             @RequestParam(required = false) TeleconsultationRequestStatus status,
             @RequestParam(required = false) TeleconsultationPriority priority,
             @RequestParam(required = false) String patientName,
+            @RequestParam(required = false) Long departmentId,
             Pageable pageable
     ) {
         Page<TeleconsultationRequestVM> page = teleconsultationRequestService.search(
@@ -52,6 +53,7 @@ public class TeleconsultationRequestController {
                 status,
                 priority,
                 patientName,
+                departmentId,
                 pageable
         );
         HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(
