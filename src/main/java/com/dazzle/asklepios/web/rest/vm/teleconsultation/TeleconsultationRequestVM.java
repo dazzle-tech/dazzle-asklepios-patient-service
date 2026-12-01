@@ -1,0 +1,75 @@
+package com.dazzle.asklepios.web.rest.vm.teleconsultation;
+
+import com.dazzle.asklepios.domain.Patient;
+import com.dazzle.asklepios.domain.TeleconsultationRequest;
+import com.dazzle.asklepios.domain.enumeration.TeleconsultationPriority;
+import com.dazzle.asklepios.domain.enumeration.TeleconsultationRequestStatus;
+import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
+import java.time.Instant;
+
+public record TeleconsultationRequestVM(
+        Long id,
+        Long patientId,
+        String patientName,
+        Long facilityId,
+        Long departmentId,
+        String chiefComplaint,
+        TeleconsultationPriority priority,
+        TeleconsultationRequestStatus status,
+        Long encounterId,
+        TreatmentStatus visitStatus,
+        String progressNote,
+        Instant requestedAt,
+        String requestedBy,
+        Instant acceptedAt,
+        String acceptedBy,
+        Instant rejectedAt,
+        String rejectedBy,
+        String rejectionReason,
+        Instant cancelledAt,
+        String cancelledBy,
+        String cancellationReason,
+        Instant callStartedAt,
+        String callStartedBy,
+        Instant callEndedAt,
+        String callEndedBy,
+        Instant completedAt,
+        String completedBy
+) {
+    public static TeleconsultationRequestVM of(TeleconsultationRequest request, TreatmentStatus visitStatus) {
+        Patient patient = request.getPatient();
+        String patientName = patient == null
+                ? null
+                : ((patient.getFirstName() == null ? "" : patient.getFirstName()) + " "
+                + (patient.getLastName() == null ? "" : patient.getLastName())).trim();
+        return new TeleconsultationRequestVM(
+                request.getId(),
+                patient == null ? null : patient.getId(),
+                patientName,
+                request.getFacilityId(),
+                request.getDepartmentId(),
+                request.getChiefComplaint(),
+                request.getPriority(),
+                request.getStatus(),
+                request.getEncounterId(),
+                visitStatus,
+                request.getProgressNote(),
+                request.getRequestedAt(),
+                request.getRequestedBy(),
+                request.getAcceptedAt(),
+                request.getAcceptedBy(),
+                request.getRejectedAt(),
+                request.getRejectedBy(),
+                request.getRejectionReason(),
+                request.getCancelledAt(),
+                request.getCancelledBy(),
+                request.getCancellationReason(),
+                request.getCallStartedAt(),
+                request.getCallStartedBy(),
+                request.getCallEndedAt(),
+                request.getCallEndedBy(),
+                request.getCompletedAt(),
+                request.getCompletedBy()
+        );
+    }
+}
