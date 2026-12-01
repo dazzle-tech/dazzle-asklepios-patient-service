@@ -14,6 +14,7 @@ public record TeleconsultationRequestVM(
         String patientMrn,
         Long facilityId,
         Long departmentId,
+        String departmentName,
         String chiefComplaint,
         TeleconsultationPriority priority,
         TeleconsultationRequestStatus status,
@@ -41,7 +42,8 @@ public record TeleconsultationRequestVM(
     public static TeleconsultationRequestVM of(
             TeleconsultationRequest request,
             TreatmentStatus visitStatus,
-            String encounterNumber
+            String encounterNumber,
+            String departmentName
     ) {
         Patient patient = request.getPatient();
         String patientName = patient == null
@@ -55,6 +57,7 @@ public record TeleconsultationRequestVM(
                 patient == null ? null : patient.getMedicalRecordNumber(),
                 request.getFacilityId(),
                 request.getDepartmentId(),
+                departmentName,
                 request.getChiefComplaint(),
                 request.getPriority(),
                 request.getStatus(),

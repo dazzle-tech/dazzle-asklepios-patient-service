@@ -118,6 +118,7 @@ public class TeleconsultationRequestService {
                 pageable
         );
         Map<Long, PatientEncounter> encounters = encountersById(page.getContent());
+        Map<Long, String> departmentNames = departmentNames(page.getContent());
         return page.map(request -> {
             PatientEncounter encounter = request.getEncounterId() == null
                     ? null
@@ -125,7 +126,8 @@ public class TeleconsultationRequestService {
             return TeleconsultationRequestVM.of(
                     request,
                     encounter == null ? null : encounter.getStatus(),
-                    encounter == null ? null : encounter.getEncounterNumber()
+                    encounter == null ? null : encounter.getEncounterNumber(),
+                    departmentNames.get(request.getDepartmentId())
             );
         });
     }
@@ -423,8 +425,36 @@ public class TeleconsultationRequestService {
         return TeleconsultationRequestVM.of(
                 request,
                 encounter == null ? null : encounter.getStatus(),
-                encounter == null ? null : encounter.getEncounterNumber()
+                encounter == null ? null : encounter.getEncounterNumber(),
+                departmentName(request.getDepartmentId())
         );
+    }
+
+    private Map<Long, String> departmentNames(List<TeleconsultationRequest> requests) {
+        Map<Long, String> names = new LinkedHashMap<>();
+        requests.stream()
+                .map(TeleconsultationRequest::getDepartmentId)
+                .filter(id -> id != null)
+                .distinct()
+                .forEach(id -> names.put(id, departmentName(id)));
+        return names;
+    }
+
+    private String departmentName(Long departmentId) {
+        if (departmentId == null) {
+            return null;
+        }
+        try {
+            DepartmentDTO department = departmentHelper.getDepartment(departmentId);
+            return department == null ? null : department.name();
+        } catch (Exception e) {
+            log.warn(
+                    "[TELECONSULTATION] Department name lookup failed. departmentId={}, error={}",
+                    departmentId,
+                    e.getMessage()
+            );
+            return null;
+        }
     }
 
     private Map<Long, PatientEncounter> encountersById(List<TeleconsultationRequest> requests) {
