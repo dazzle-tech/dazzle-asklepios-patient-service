@@ -1,9 +1,12 @@
 package com.dazzle.asklepios.domain;
 
+import com.dazzle.asklepios.domain.enumeration.PatientInsuranceSource;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -158,6 +161,18 @@ public class PatientInsurance extends AbstractAuditingEntity<Long> {
 
     @Column(name = "benefit_end_date")
     private LocalDate benefitEndDate;
+
+    /** STANDARD insurances are managed by the user; COVERAGE_LETTER accounts belong to a coverage letter. */
+    @NotNull
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source", nullable = false, length = 30)
+    @Builder.Default
+    private PatientInsuranceSource source = PatientInsuranceSource.STANDARD;
+
+    @JsonIgnore
+    public boolean isCoverageLetterAccount() {
+        return source == PatientInsuranceSource.COVERAGE_LETTER;
+    }
 
     @Transient
     public Long getPatientId() {

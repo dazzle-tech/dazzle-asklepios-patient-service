@@ -278,7 +278,7 @@ public class DiagnosticChargeTimingService {
                         .getEncounterCoverage(encounterId)
                         .coverageType();
 
-        if (coverageType == BillingCoverageType.INSURANCE) {
+        if (BillingCoverageType.isPayerCovered(coverageType)) {
             return BillingRulePaymentType.INSURANCE;
         }
 

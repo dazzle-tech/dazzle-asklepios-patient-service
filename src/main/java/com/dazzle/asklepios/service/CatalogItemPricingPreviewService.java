@@ -73,6 +73,7 @@ public class CatalogItemPricingPreviewService {
     private final InvoiceItemPricingSnapshotService invoiceItemPricingSnapshotService;
     private final CoverageContractShareService coverageContractShareService;
     private final UomPriceFactorHelper uomPriceFactorHelper;
+    private final CoverageLetterBillingService coverageLetterBillingService;
 
     private static final int MONEY_SCALE = 4;
 
@@ -94,6 +95,7 @@ public class CatalogItemPricingPreviewService {
                         : resolveInsurance(request, encounter);
 
         boolean insuranceVisit = insurance != null;
+        boolean coverageLetterVisit = insuranceVisit && insurance.isCoverageLetterAccount();
         boolean eligibilityInForce =
                 insuranceVisit
                         && insurancePatientShareCalculator.isLatestCoverageInForce(
@@ -126,12 +128,18 @@ public class CatalogItemPricingPreviewService {
                 insuranceVisit
                         && eligibilityInForce
                         && insurancePatientShareCalculator.usesNphiesContractRules(insurance);
+        // A coverage letter covers by its own validity and service scope, not by the payer price list.
+        String coverageLetterCashReason = coverageLetterVisit
+                ? coverageLetterBillingService.cashReason(insurance, previewItem)
+                : null;
         boolean excludedByContract =
                 insuranceVisit
+                        && !coverageLetterVisit
                         && eligibilityInForce
                         && coverageContractShareService.isExcludedByContract(insurance, previewItem);
-        boolean coveredByInsurance =
-                insuranceVisit
+        boolean coveredByInsurance = coverageLetterVisit
+                ? coverageLetterCashReason == null
+                : insuranceVisit
                         && eligibilityInForce
                         && !excludedByContract
                         && (contractRulesCoverVisit || resolvedPrice.resolvedFromPriceList());
@@ -139,7 +147,9 @@ public class CatalogItemPricingPreviewService {
         String notCoveredReason = null;
 
         if (requiresCashConfirmation) {
-            if (!eligibilityInForce) {
+            if (coverageLetterVisit) {
+                notCoveredReason = coverageLetterCashReason;
+            } else if (!eligibilityInForce) {
                 notCoveredReason = InsurancePriceListCoverageService.ELIGIBILITY_NOT_IN_FORCE;
             } else if (excludedByContract) {
                 notCoveredReason = InsurancePriceListCoverageService.CONTRACT_EXCLUSION;

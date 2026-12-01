@@ -1,6 +1,7 @@
 package com.dazzle.asklepios.repository;
 
 import com.dazzle.asklepios.domain.PatientInsurance;
+import com.dazzle.asklepios.domain.enumeration.PatientInsuranceSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -18,6 +19,22 @@ public interface PatientInsuranceRepository
     Page<PatientInsurance> findByPatient_Id(Long patientId, Pageable pageable);
 
     List<PatientInsurance> findByPatient_IdIn(Collection<Long> patientIds);
+
+    Page<PatientInsurance> findByPatient_IdAndSource(
+            Long patientId,
+            PatientInsuranceSource source,
+            Pageable pageable
+    );
+
+    Page<PatientInsurance> findBySource(PatientInsuranceSource source, Pageable pageable);
+
+    List<PatientInsurance> findByPatient_IdInAndSource(
+            Collection<Long> patientIds,
+            PatientInsuranceSource source
+    );
+
+    Optional<PatientInsurance>
+    findFirstByPatient_IdAndSource(Long patientId, PatientInsuranceSource source);
 
     Optional<PatientInsurance>
     findFirstByPatient_IdAndPayerNphiesIdAndMemberCardId(

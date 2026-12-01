@@ -20,6 +20,7 @@ import com.dazzle.asklepios.domain.enumeration.FinancialDocumentType;
 import com.dazzle.asklepios.domain.enumeration.PaymentStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PreAuthorizationStatus;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingChargeLineStatus;
+import com.dazzle.asklepios.domain.enumeration.billing.BillingCoverageType;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingChargeStatus;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingPaymentStatus;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingResponsibilityStatus;
@@ -1098,6 +1099,15 @@ public class InvoiceGenerationService {
      * stay available. Invoice logic keeps using {@link #resolveCoverageType(Long)}.
      */
     private String resolveDisplayCoverageType(Long encounterId, String coverageType) {
+        // A coverage letter visit is invoiced like insurance (patient + payer), but shown as a letter.
+        boolean coverageLetterVisit = patientEncounterRepository.findById(encounterId)
+                .map(PatientEncounter::getCoverageType)
+                .filter(BillingCoverageType.COVERAGE_LETTER::equals)
+                .isPresent();
+        if (coverageLetterVisit) {
+            return BillingCoverageType.COVERAGE_LETTER.name();
+        }
+
         if ("INSURANCE".equals(coverageType)) {
             return coverageType;
         }

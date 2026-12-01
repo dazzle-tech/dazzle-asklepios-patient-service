@@ -48,6 +48,7 @@ public class InsurancePatientShareCalculator {
     private final PayorHelper payorHelper;
     private final CoverageContractShareService coverageContractShareService;
     private final EligibilityContractReader eligibilityContractReader;
+    private final CoverageLetterBillingService coverageLetterBillingService;
 
     public InsuranceSplit calculateSplit(
             PatientInsurance insurance,
@@ -182,6 +183,11 @@ public class InsurancePatientShareCalculator {
             return cashSplit(normalizedNet);
         }
 
+        // Coverage letters carry their own copayment, service scope and total limit.
+        if (insurance.isCoverageLetterAccount()) {
+            return coverageLetterBillingService.calculateSplit(insurance, item, normalizedNet);
+        }
+
         if (!isLatestCoverageInForce(insurance)) {
             LOG.warn(
                     "[INSURANCE] Coverage is not in-force; billing as cash "
@@ -243,6 +249,10 @@ public class InsurancePatientShareCalculator {
 
     /** Why the whole net is on the patient; a manual coverage on the insurance overrides the contract. */
     public String contractCashReason(PatientInsurance insurance, PatientServiceAndProduct item) {
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            String letterReason = coverageLetterBillingService.cashReason(insurance, item);
+            return letterReason != null ? letterReason : CoverageLetterBillingService.NOT_IN_COVERAGE_LETTER;
+        }
         boolean manualCoverage = item != null
                 && item.getBillingItemType() != null
                 && patientInsuranceCoverageRepository
@@ -254,10 +264,17 @@ public class InsurancePatientShareCalculator {
     }
 
     public boolean usesNphiesContractRules(PatientInsurance insurance) {
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            return false;
+        }
         return coverageContractShareService.usesNphiesApprovalCoverage(insurance);
     }
 
     public boolean isLatestCoverageInForce(PatientInsurance insurance) {
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            return coverageLetterBillingService.isInForce(insurance);
+        }
+
         if (insurance != null && usesNphiesContractRules(insurance)) {
             boolean inForce = insurance.getExpirationDate() != null
                     && !insurance.getExpirationDate().isBefore(LocalDate.now());
@@ -424,7 +441,7 @@ public class InsurancePatientShareCalculator {
             PatientInsurance insurance,
             PatientServiceAndProduct item
     ) {
-        if (insurance == null || insurance.getId() == null) {
+        if (insurance == null || insurance.getId() == null || insurance.isCoverageLetterAccount()) {
             return null;
         }
 
@@ -688,6 +705,9 @@ public class InsurancePatientShareCalculator {
     }
 
     public boolean isWaseelCoverage(PatientInsurance insurance) {
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            return false;
+        }
         if (insurance == null
                 || (insurance.getPayorId() == null
                 && (insurance.getPayerNphiesId() == null || insurance.getPayerNphiesId().isBlank()))) {

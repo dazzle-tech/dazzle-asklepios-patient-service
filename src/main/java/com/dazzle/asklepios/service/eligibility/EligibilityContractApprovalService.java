@@ -122,6 +122,9 @@ public class EligibilityContractApprovalService {
             BigDecimal lineAmount,
             List<PatientServiceAndProduct> visitLines
     ) {
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            return Optional.empty();
+        }
         List<InsuranceBenefitRule> rules = applicableRules(insurance, line);
         if (rules.isEmpty()) {
             return Optional.empty();

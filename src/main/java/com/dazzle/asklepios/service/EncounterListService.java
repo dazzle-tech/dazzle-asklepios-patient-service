@@ -1,4 +1,5 @@
 package com.dazzle.asklepios.service;
+import com.dazzle.asklepios.domain.enumeration.PatientInsuranceSource;
 import com.dazzle.asklepios.domain.enumeration.billing.BillingCoverageType;
 import com.dazzle.asklepios.client.setup.dto.PractitionerDTO;
 import com.dazzle.asklepios.client.setup.dto.ServiceSetupDTO;
@@ -311,7 +312,7 @@ public class EncounterListService {
         for (Long patientId : patientIds) {
             try {
                 patientInsuranceRepository
-                        .findFirstByPatient_Id(patientId)
+                        .findFirstByPatient_IdAndSource(patientId, PatientInsuranceSource.STANDARD)
                         .ifPresent(insurance ->
                                 insuranceMap.put(patientId, insurance)
                         );
@@ -810,7 +811,7 @@ public class EncounterListService {
 
                 BigDecimal.ZERO,
 
-                encounter.getCoverageType() == BillingCoverageType.INSURANCE
+                BillingCoverageType.isPayerCovered(encounter.getCoverageType())
                         ? BigDecimal.ZERO
                         : null,
 
@@ -847,8 +848,9 @@ public class EncounterListService {
             String servicePaymentType,
             String insuranceCoverageType
     ) {
-        if (encounterCoverage == BillingCoverageType.INSURANCE) {
-            return BillingCoverageType.INSURANCE.name();
+        if (encounterCoverage == BillingCoverageType.INSURANCE
+                || encounterCoverage == BillingCoverageType.COVERAGE_LETTER) {
+            return encounterCoverage.name();
         }
 
         if (encounterCoverage == BillingCoverageType.SELF_PAY) {
@@ -894,8 +896,8 @@ public class EncounterListService {
 
     private boolean isInsuranceCoverage(String coverageType) {
         return coverageType != null
-                && BillingCoverageType.INSURANCE.name()
-                .equalsIgnoreCase(coverageType.trim());
+                && (BillingCoverageType.INSURANCE.name().equalsIgnoreCase(coverageType.trim())
+                || BillingCoverageType.COVERAGE_LETTER.name().equalsIgnoreCase(coverageType.trim()));
     }
 
     private BigDecimal executedTotal(

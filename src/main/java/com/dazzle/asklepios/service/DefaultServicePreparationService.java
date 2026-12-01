@@ -122,7 +122,7 @@ public class DefaultServicePreparationService {
                 );
         if (inheritedCoverage.isPresent()) {
             coverageType = inheritedCoverage.get().coverageType();
-            insurance = coverageType == BillingCoverageType.INSURANCE
+            insurance = coverageType.isPayerCovered()
                     ? loadPatientInsurance(
                             request.patientId(),
                             inheritedCoverage.get().patientInsuranceId()
@@ -145,12 +145,13 @@ public class DefaultServicePreparationService {
                     encounterCoverageService.findLinkedInsurance(encounter);
             if (linkedInsurance != null) {
                 LOG.warn(
-                        "[PREPARE_DEFAULT_SERVICES] Request sent SELF_PAY but encounter already has insurance. "
-                                + "Keeping stored coverage. encounterId={} patientInsuranceId={}",
+                        "[PREPARE_DEFAULT_SERVICES] Request sent SELF_PAY but encounter already has a payer. "
+                                + "Keeping stored coverage. encounterId={} coverageType={} patientInsuranceId={}",
                         encounterId,
+                        encounter.getCoverageType(),
                         linkedInsurance.getId()
                 );
-                coverageType = BillingCoverageType.INSURANCE;
+                coverageType = encounter.getCoverageType();
                 insurance = linkedInsurance;
             }
         }
@@ -205,7 +206,7 @@ public class DefaultServicePreparationService {
                                 ))
                                 .toList();
 
-        if (coverageType == BillingCoverageType.INSURANCE) {
+        if (coverageType.isPayerCovered()) {
             List<InsurancePriceListCoverageCheckResult> coverageChecks =
                     new ArrayList<>();
             for (PrepareDefaultServiceItem requestedItem : orderedItems) {
@@ -335,7 +336,7 @@ public class DefaultServicePreparationService {
             );
         }
 
-        if (coverageType == BillingCoverageType.INSURANCE) {
+        if (coverageType.isPayerCovered()) {
             int refreshedLines =
                     billingResponsibilityService
                             .refreshInsuranceResponsibilitiesForEncounter(
@@ -617,7 +618,8 @@ public class DefaultServicePreparationService {
                 if (existing.getCoverageStatus() == CoverageStatus.NOT_COVERED
                         && (InsurancePriceListCoverageService.ELIGIBILITY_NOT_IN_FORCE.equals(existing.getNotCoveredReason())
                         || InsurancePriceListCoverageService.NOT_IN_INSURANCE_PRICE_LIST.equals(existing.getNotCoveredReason())
-                        || InsurancePriceListCoverageService.CONTRACT_EXCLUSION.equals(existing.getNotCoveredReason()))) {
+                        || InsurancePriceListCoverageService.CONTRACT_EXCLUSION.equals(existing.getNotCoveredReason())
+                        || CoverageLetterBillingService.isCoverageLetterReason(existing.getNotCoveredReason()))) {
                     existing.setCoverageStatus(CoverageStatus.COVERED);
                     existing.setNotCoveredReason(null);
                 }
@@ -793,6 +795,22 @@ public class DefaultServicePreparationService {
                     ENTITY_NAME,
                     "patientInsurance.required"
             );
+        }
+
+        if (request.coverageType() == BillingCoverageType.COVERAGE_LETTER) {
+            // Letter validity (status, dates, owner) is checked when the coverage is applied to the visit.
+            PatientInsurance letterAccount = loadPatientInsurance(
+                    request.patientId(),
+                    request.patientInsuranceId()
+            );
+            if (!letterAccount.isCoverageLetterAccount()) {
+                throw new BadRequestAlertException(
+                        "The selected coverage is not a coverage letter.",
+                        ENTITY_NAME,
+                        "coverageLetter.invalid"
+                );
+            }
+            return letterAccount;
         }
 
         PatientInsurance insurance =

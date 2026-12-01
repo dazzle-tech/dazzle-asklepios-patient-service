@@ -452,8 +452,8 @@ public class EncounterExecutedServicesService {
             String coverageType
     ) {
         if (coverageType == null
-                || !BillingCoverageType.INSURANCE.name()
-                .equalsIgnoreCase(coverageType.trim())) {
+                || !(BillingCoverageType.INSURANCE.name().equalsIgnoreCase(coverageType.trim())
+                || BillingCoverageType.COVERAGE_LETTER.name().equalsIgnoreCase(coverageType.trim()))) {
             return null;
         }
 

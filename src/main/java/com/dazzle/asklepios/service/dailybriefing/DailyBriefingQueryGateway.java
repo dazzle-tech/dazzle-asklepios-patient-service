@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.service.dailybriefing;
 
+import com.dazzle.asklepios.domain.enumeration.PatientInsuranceSource;
 import com.dazzle.asklepios.domain.Appointment;
 import com.dazzle.asklepios.domain.BillingCharge;
 import com.dazzle.asklepios.domain.BillingChargeResponsibility;
@@ -659,7 +660,10 @@ public class DailyBriefingQueryGateway {
         if (patientIds.isEmpty()) {
             return new DailyBriefingFacts.PatientInsuranceSnapshot(0L, 0L, 0L, 0L);
         }
-        List<PatientInsurance> insurances = patientInsuranceRepository.findByPatient_IdIn(patientIds);
+        List<PatientInsurance> insurances = patientInsuranceRepository.findByPatient_IdInAndSource(
+                patientIds,
+                PatientInsuranceSource.STANDARD
+        );
         Set<Long> insuredPatients = insurances.stream()
                 .map(insurance -> insurance.getPatient() == null ? null : insurance.getPatient().getId())
                 .filter(Objects::nonNull)

@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.domain.enumeration.PatientInsuranceSource;
 import com.dazzle.asklepios.client.setup.dto.PayorDTO;
 import com.dazzle.asklepios.client.setup.dto.TpaResolutionDTO;
 import com.dazzle.asklepios.domain.Patient;
@@ -153,6 +154,7 @@ public class PatientInsuranceService {
                         "patientInsurance",
                         "notfound"
                 ));
+        requireStandardInsurance(existing);
 
         String previousPayerNphiesId = existing.getPayerNphiesId();
 
@@ -233,14 +235,19 @@ public class PatientInsuranceService {
     @Transactional(readOnly = true)
     public Page<PatientInsurance> getInsurancesByPatient(Long patientId, Pageable pageable) {
         LOG.debug("[FIND_BY_PATIENT] PatientInsurance patientId={} pageable={}", patientId, pageable);
-        return patientInsuranceRepository.findByPatient_Id(patientId, pageable);
+        // Coverage letter accounts are managed from the coverage letter, not as insurances.
+        return patientInsuranceRepository.findByPatient_IdAndSource(
+                patientId,
+                PatientInsuranceSource.STANDARD,
+                pageable
+        );
     }
 
 
     @Transactional(readOnly = true)
     public Page<PatientInsurance> findAll(Pageable pageable) {
         LOG.debug("[FIND_ALL] PatientInsurance pageable={}", pageable);
-        return patientInsuranceRepository.findAll(pageable);
+        return patientInsuranceRepository.findBySource(PatientInsuranceSource.STANDARD, pageable);
     }
 
     @Transactional(readOnly = true)
@@ -268,6 +275,7 @@ public class PatientInsuranceService {
             LOG.warn("[DELETE] PatientInsurance not found or invalid id={}", id);
             return false;
         }
+        patientInsuranceRepository.findById(id).ifPresent(this::requireStandardInsurance);
 
         long count = patientInsuranceCoverageRepository.countByInsuranceId(id);
         LOG.info("[DELETE] PatientInsurance id={} coveragesCount={}", id, count);
@@ -380,5 +388,16 @@ public class PatientInsuranceService {
                 "patientInsurance",
                 "db.constraint"
         );
+    }
+
+    /** Coverage letter accounts are edited and closed from their coverage letter only. */
+    private void requireStandardInsurance(PatientInsurance insurance) {
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            throw new BadRequestAlertException(
+                    "This coverage belongs to a coverage letter. Edit or cancel the coverage letter instead.",
+                    "patientInsurance",
+                    "coverageLetter.managed"
+            );
+        }
     }
 }

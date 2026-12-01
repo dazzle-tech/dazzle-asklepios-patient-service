@@ -128,6 +128,8 @@ public interface PatientServiceAndProductRepository
 
     boolean existsByEncounterIdAndPatientInsuranceIdIsNotNull(Long encounterId);
 
+    List<PatientServiceAndProduct> findByPatientInsuranceId(Long patientInsuranceId);
+
     List<PatientServiceAndProduct> findByPatientInsuranceIdAndCreatedDateGreaterThanEqual(
             Long patientInsuranceId,
             Instant createdFrom

@@ -73,11 +73,11 @@ public class FollowUpReviewDefaultServicePolicy {
             ));
         }
 
-        if (visit.getCoverageType() == BillingCoverageType.INSURANCE
+        if (BillingCoverageType.isPayerCovered(visit.getCoverageType())
                 && visit.getPatientInsuranceId() != null) {
             return Optional.of(new InheritedVisitCoverage(
                     visit.getId(),
-                    BillingCoverageType.INSURANCE,
+                    visit.getCoverageType(),
                     visit.getPatientInsuranceId()
             ));
         }

@@ -120,6 +120,14 @@ public class PreAuthorizationResolutionService {
             return Resolution.notRequired();
         }
 
+        if (encounterInsuranceEligibilityService.isCoverageLetterEncounter(encounterId)) {
+            LOG.info(
+                    "[PREAUTH] Skipping pre-authorization check for encounterId={} — visit is on a coverage letter",
+                    encounterId
+            );
+            return Resolution.notRequired();
+        }
+
         boolean insuranceVisit = insuranceVisitContext
                 || encounterInsuranceEligibilityService.shouldEvaluatePreAuthorization(encounterId);
 
@@ -654,6 +662,9 @@ public class PreAuthorizationResolutionService {
     }
 
     public BillingCoverageType resolveEncounterCoverageType(Long encounterId) {
+        if (encounterInsuranceEligibilityService.isCoverageLetterEncounter(encounterId)) {
+            return BillingCoverageType.COVERAGE_LETTER;
+        }
         return isInsuranceEncounter(encounterId, false)
                 ? BillingCoverageType.INSURANCE
                 : BillingCoverageType.SELF_PAY;

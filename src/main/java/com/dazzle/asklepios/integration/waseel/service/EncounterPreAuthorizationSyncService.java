@@ -80,6 +80,15 @@ public class EncounterPreAuthorizationSyncService {
             return;
         }
 
+        if (coverageType == BillingCoverageType.COVERAGE_LETTER
+                || encounterInsuranceEligibilityService.isCoverageLetterEncounter(encounterId)) {
+            LOG.info(
+                    "[PREAUTH_SYNC] Skipping encounterId={} — visit is on a coverage letter",
+                    encounterId
+            );
+            return;
+        }
+
         if (!encounterInsuranceEligibilityService.shouldEvaluatePreAuthorization(
                 encounterId,
                 coverageType

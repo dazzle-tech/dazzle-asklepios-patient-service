@@ -1260,9 +1260,9 @@ public class BillingEngineService {
             BillingCoverageType coverageOverride,
             Boolean patientCitizen
     ) {
-        BillingCoverageType coverage = coverageOverride != null
+        BillingCoverageType coverage = (coverageOverride != null
                 ? coverageOverride
-                : resolveCoverageType(item);
+                : resolveCoverageType(item)).pricingCoverage();
 
         Long patientInsuranceId = coverage == BillingCoverageType.INSURANCE
                 ? resolvePatientInsuranceId(item)
@@ -1347,9 +1347,12 @@ public class BillingEngineService {
         } else if (item.getEncounterId() == null) {
             coverage = BillingCoverageType.SELF_PAY;
         } else {
-            coverage = encounterCoverageService
+            BillingCoverageType encounterCoverage = encounterCoverageService
                     .getEncounterCoverage(item.getEncounterId())
                     .coverageType();
+            coverage = encounterCoverage == null
+                    ? BillingCoverageType.SELF_PAY
+                    : encounterCoverage.pricingCoverage();
         }
 
         if (coverage == BillingCoverageType.INSURANCE

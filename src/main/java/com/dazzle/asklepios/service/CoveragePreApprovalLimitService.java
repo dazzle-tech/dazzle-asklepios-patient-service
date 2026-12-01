@@ -104,7 +104,8 @@ public class CoveragePreApprovalLimitService {
             return;
         }
         PatientInsurance insurance = patientInsuranceRepository.findById(insuranceId).orElse(null);
-        if (insurance == null) {
+        if (insurance == null || insurance.isCoverageLetterAccount()) {
+            // Coverage letters are instant contracts: no pre-approval holds.
             return;
         }
 
@@ -142,7 +143,7 @@ public class CoveragePreApprovalLimitService {
             PatientServiceAndProduct item,
             BigDecimal netAmount
     ) {
-        if (insurance == null || item == null) {
+        if (insurance == null || item == null || insurance.isCoverageLetterAccount()) {
             return false;
         }
         return holdReason(insurance, item, resolveQuietly(insurance, item), money(netAmount)) != null;

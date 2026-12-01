@@ -67,14 +67,27 @@ public class EncounterInsuranceEligibilityService {
         return waseelEligibilityCheckService.checkEligibility(request);
     }
 
+    /**
+     * Insurance (Waseel / NPHIES) visit: pre-authorization submission, status refresh and claims.
+     * Coverage letter visits are payer-covered but never go to Waseel.
+     */
     @Transactional(readOnly = true)
     public boolean isInsuranceEncounter(Long encounterId) {
-        return shouldEvaluatePreAuthorization(encounterId);
+        return shouldEvaluatePreAuthorization(encounterId)
+                && !isCoverageLetterEncounter(encounterId);
+    }
+
+    /** The visit is registered on a coverage letter (instant contract). */
+    @Transactional(readOnly = true)
+    public boolean isCoverageLetterEncounter(Long encounterId) {
+        return encounterId != null
+                && resolveEncounterCoverageType(encounterId) == BillingCoverageType.COVERAGE_LETTER;
     }
 
     /**
-     * Pre-authorization is evaluated only for insurance visits.
-     * Self-pay / cash visits must never be blocked by pre-authorization rules.
+     * Payer-covered visit (insurance or coverage letter): billing items are linked to the visit
+     * coverage account. Self-pay / cash visits must never be blocked by pre-authorization rules.
+     * Waseel-only steps must use {@link #isInsuranceEncounter(Long)}.
      */
     @Transactional(readOnly = true)
     public boolean shouldEvaluatePreAuthorization(Long encounterId) {
@@ -89,6 +102,10 @@ public class EncounterInsuranceEligibilityService {
         }
         if (encounterCoverageType == BillingCoverageType.INSURANCE) {
             LOG.info("[PREAUTH] Insurance encounter coverage stored on encounter. encounterId={}", encounterId);
+            return true;
+        }
+        if (encounterCoverageType == BillingCoverageType.COVERAGE_LETTER) {
+            LOG.info("[PREAUTH] Coverage letter encounter coverage stored on encounter. encounterId={}", encounterId);
             return true;
         }
 
@@ -173,7 +190,7 @@ public class EncounterInsuranceEligibilityService {
         }
 
         return encounterId != null
-                && coverageType == BillingCoverageType.INSURANCE;
+                && BillingCoverageType.isPayerCovered(coverageType);
     }
 
     @Transactional(readOnly = true)

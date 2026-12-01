@@ -74,6 +74,7 @@ public class InsurancePriceListCoverageService {
     private final InsurancePatientShareCalculator insurancePatientShareCalculator;
     private final BillingEngineService billingEngineService;
     private final CoverageContractShareService coverageContractShareService;
+    private final CoverageLetterBillingService coverageLetterBillingService;
 
     public InsurancePriceListCoverageService(
             EncounterCoverageService encounterCoverageService,
@@ -81,7 +82,8 @@ public class InsurancePriceListCoverageService {
             PatientInsuranceRepository patientInsuranceRepository,
             InsurancePatientShareCalculator insurancePatientShareCalculator,
             @Lazy BillingEngineService billingEngineService,
-            CoverageContractShareService coverageContractShareService
+            CoverageContractShareService coverageContractShareService,
+            CoverageLetterBillingService coverageLetterBillingService
     ) {
         this.encounterCoverageService = encounterCoverageService;
         this.patientEncounterRepository = patientEncounterRepository;
@@ -89,9 +91,14 @@ public class InsurancePriceListCoverageService {
         this.insurancePatientShareCalculator = insurancePatientShareCalculator;
         this.billingEngineService = billingEngineService;
         this.coverageContractShareService = coverageContractShareService;
+        this.coverageLetterBillingService = coverageLetterBillingService;
     }
 
     public static String warningMessageFor(String notCoveredReason) {
+        if (CoverageLetterBillingService.isCoverageLetterReason(notCoveredReason)) {
+            return CoverageLetterBillingService.warningMessageFor(notCoveredReason);
+        }
+
         if (ELIGIBILITY_NOT_IN_FORCE.equals(notCoveredReason)) {
             return ELIGIBILITY_WARNING_MESSAGE;
         }
@@ -215,6 +222,18 @@ public class InsurancePriceListCoverageService {
 
         Boolean patientCitizen = encounter.getPatient().getIsCitizen();
         PatientInsurance insurance = loadInsurance(coverage.patientInsuranceId());
+
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            return checkCoverageLetter(
+                    previewItem,
+                    insurance,
+                    encounter.getFacilityId(),
+                    billingItemType,
+                    sourceId,
+                    effectiveCurrency,
+                    patientCitizen
+            );
+        }
         if (insurancePatientShareCalculator.isLatestCoverageInForce(insurance)
                 && coverageContractShareService.isExcludedByContract(insurance, previewItem)) {
             LOG.info(
@@ -484,6 +503,64 @@ public class InsurancePriceListCoverageService {
                 cashPrice.currency() != null ? cashPrice.currency() : effectiveCurrency,
                 patientInsuranceId,
                 warningMessageFor(notCoveredReason)
+        );
+    }
+
+    /**
+     * Coverage letter visit: the letter decides coverage (validity and service scope), not the
+     * payer price list. Covered items are priced from the payer price list, then setup.
+     */
+    private InsurancePriceListCoverageCheckResult checkCoverageLetter(
+            PatientServiceAndProduct previewItem,
+            PatientInsurance letterAccount,
+            Long facilityId,
+            BillingItemTypes billingItemType,
+            Long sourceId,
+            Currency effectiveCurrency,
+            Boolean patientCitizen
+    ) {
+        String cashReason = coverageLetterBillingService.cashReason(letterAccount, previewItem);
+        if (cashReason != null) {
+            LOG.info(
+                    "[COVERAGE_LETTER] Item is cash on the coverage letter. reason={} encounterId={} type={} sourceId={}",
+                    cashReason,
+                    previewItem.getEncounterId(),
+                    billingItemType,
+                    sourceId
+            );
+            return cashCoverageResult(
+                    previewItem,
+                    facilityId,
+                    billingItemType,
+                    sourceId,
+                    effectiveCurrency,
+                    letterAccount.getId(),
+                    cashReason,
+                    null,
+                    patientCitizen
+            );
+        }
+
+        ResolvedBillingPrice payerPrice =
+                billingEngineService.resolvePricing(
+                        previewItem,
+                        facilityId,
+                        BillingCoverageType.COVERAGE_LETTER,
+                        patientCitizen
+                );
+        return new InsurancePriceListCoverageCheckResult(
+                true,
+                true,
+                false,
+                null,
+                billingItemType,
+                sourceId,
+                payerPrice.setupItemName(),
+                payerPrice.setupItemCode(),
+                payerPrice.unitPrice(),
+                payerPrice.currency() != null ? payerPrice.currency() : effectiveCurrency,
+                letterAccount.getId(),
+                null
         );
     }
 

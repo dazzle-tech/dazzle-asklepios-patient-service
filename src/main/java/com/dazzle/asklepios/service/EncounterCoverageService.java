@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.domain.CoverageLetter;
 import com.dazzle.asklepios.domain.PatientEncounter;
 import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.domain.PatientPayments;
@@ -23,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -43,15 +45,16 @@ public class EncounterCoverageService {
     private final EncounterPreAuthorizationSyncService encounterPreAuthorizationSyncService;
     private final FollowUpReviewDefaultServicePolicy followUpReviewDefaultServicePolicy;
     private final InsuranceRegistrationGuard insuranceRegistrationGuard;
+    private final CoverageLetterBillingService coverageLetterBillingService;
 
     /**
      * Walk-in preview/prepare often send SELF_PAY as the form default.
-     * If the encounter is already linked to insurance, keep that coverage.
+     * If the encounter is already linked to a payer (insurance or coverage letter), keep that coverage.
      */
     @Transactional(readOnly = true)
     public PatientInsurance findLinkedInsurance(PatientEncounter encounter) {
         if (encounter == null
-                || encounter.getCoverageType() != BillingCoverageType.INSURANCE
+                || !BillingCoverageType.isPayerCovered(encounter.getCoverageType())
                 || encounter.getPatientInsuranceId() == null
                 || encounter.getPatient() == null
                 || encounter.getPatient().getId() == null) {
@@ -83,15 +86,13 @@ public class EncounterCoverageService {
         if (inheritedCoverage.isPresent()) {
             coverageType = inheritedCoverage.get().coverageType();
             patientInsuranceId = inheritedCoverage.get().patientInsuranceId();
-            paymentTypes = coverageType == BillingCoverageType.INSURANCE
-                    ? PaymentTypes.INSURANCE_PLAN
-                    : PaymentTypes.CASH;
+            paymentTypes = paymentTypeOf(coverageType);
         } else {
             coverageType = resolveCoverageType(encounter, payment);
             patientInsuranceId = resolvePatientInsuranceId(encounter, payment);
             paymentTypes = payment == null ? null : payment.getPaymentTypes();
         }
-        boolean insuranceVisit = coverageType == BillingCoverageType.INSURANCE;
+        boolean insuranceVisit = BillingCoverageType.isPayerCovered(coverageType);
 
         boolean hasPendingPreAuthorization =
                 patientServiceAndProductRepository.existsByEncounterIdAndPreAuthorizationStatus(
@@ -105,8 +106,23 @@ public class EncounterCoverageService {
                 patientInsuranceId,
                 paymentTypes,
                 insuranceVisit,
-                hasPendingPreAuthorization
+                hasPendingPreAuthorization,
+                coverageType == BillingCoverageType.COVERAGE_LETTER
+                        ? coverageLetterBillingService.findByAccountId(patientInsuranceId)
+                                .map(CoverageLetter::getId)
+                                .orElse(null)
+                        : null
         );
+    }
+
+    private static PaymentTypes paymentTypeOf(BillingCoverageType coverageType) {
+        if (coverageType == BillingCoverageType.INSURANCE) {
+            return PaymentTypes.INSURANCE_PLAN;
+        }
+        if (coverageType == BillingCoverageType.SELF_PAY) {
+            return PaymentTypes.CASH;
+        }
+        return null;
     }
 
     @Transactional
@@ -121,7 +137,7 @@ public class EncounterCoverageService {
 
         encounter.setCoverageType(effectiveRequest.coverageType());
         encounter.setPatientInsuranceId(
-                effectiveRequest.coverageType() == BillingCoverageType.INSURANCE
+                BillingCoverageType.isPayerCovered(effectiveRequest.coverageType())
                         ? effectiveRequest.patientInsuranceId()
                         : null
         );
@@ -192,7 +208,7 @@ public class EncounterCoverageService {
 
         encounter.setCoverageType(coverageType);
         encounter.setPatientInsuranceId(
-                coverageType == BillingCoverageType.INSURANCE
+                coverageType.isPayerCovered()
                         ? patientInsuranceId
                         : null
         );
@@ -290,6 +306,11 @@ public class EncounterCoverageService {
             PatientEncounter encounter,
             UpdateEncounterCoverageRequest request
     ) {
+        if (request.coverageType() == BillingCoverageType.COVERAGE_LETTER) {
+            validateCoverageLetterRequest(encounter, request);
+            return;
+        }
+
         if (request.coverageType() == BillingCoverageType.INSURANCE) {
             if (request.patientInsuranceId() == null) {
                 throw new BadRequestAlertException(
@@ -310,12 +331,56 @@ public class EncounterCoverageService {
                                     ENTITY_NAME,
                                     "patientInsurance.notfound"
                             ));
+            if (insurance.isCoverageLetterAccount()) {
+                throw new BadRequestAlertException(
+                        "The selected coverage belongs to a coverage letter. Use coverage type COVERAGE_LETTER.",
+                        ENTITY_NAME,
+                        "patientInsurance.coverageLetter"
+                );
+            }
             insuranceRegistrationGuard.requireRegistrable(insurance);
         } else if (request.patientInsuranceId() != null) {
             throw new BadRequestAlertException(
                     "patientInsuranceId must be null when coverageType is SELF_PAY",
                     ENTITY_NAME,
                     "patientInsuranceId.notAllowed"
+            );
+        }
+    }
+
+    /**
+     * A coverage letter visit must point at the coverage account of an active letter of the same
+     * patient, valid on the visit date.
+     */
+    private void validateCoverageLetterRequest(
+            PatientEncounter encounter,
+            UpdateEncounterCoverageRequest request
+    ) {
+        if (request.patientInsuranceId() == null) {
+            throw new BadRequestAlertException(
+                    "A coverage letter is required when coverageType is COVERAGE_LETTER",
+                    ENTITY_NAME,
+                    "coverageLetter.required"
+            );
+        }
+
+        CoverageLetter letter = coverageLetterBillingService
+                .findByAccountId(request.patientInsuranceId())
+                .filter(found -> Objects.equals(found.getPatientId(), encounter.getPatient().getId()))
+                .orElseThrow(() -> new NotFoundAlertException(
+                        "Coverage letter not found for coverage account " + request.patientInsuranceId(),
+                        ENTITY_NAME,
+                        "coverageLetter.notfound"
+                ));
+
+        LocalDate visitDate = encounter.getEncounterDate() != null
+                ? encounter.getEncounterDate()
+                : LocalDate.now();
+        if (!coverageLetterBillingService.isInForce(letter, visitDate)) {
+            throw new BadRequestAlertException(
+                    "The coverage letter is cancelled or not valid on the visit date " + visitDate,
+                    ENTITY_NAME,
+                    "coverageLetter.notInForce"
             );
         }
     }

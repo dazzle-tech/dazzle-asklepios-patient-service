@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.integration.waseel.service;
 
+import com.dazzle.asklepios.domain.enumeration.PatientInsuranceSource;
 import com.dazzle.asklepios.domain.WaseelEligibilityRequest;
 import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.integration.waseel.dto.WaseelCoverageDetails;
@@ -167,7 +168,10 @@ public class WaseelCoverageQueryService {
 
         return patientInsuranceRepository
                 .findFirstByPatient_IdAndIsPrimaryTrue(patientId)
-                .or(() -> patientInsuranceRepository.findFirstByPatient_Id(patientId))
+                .or(() -> patientInsuranceRepository.findFirstByPatient_IdAndSource(
+                        patientId,
+                        PatientInsuranceSource.STANDARD
+                ))
                 .orElse(null);
     }
 

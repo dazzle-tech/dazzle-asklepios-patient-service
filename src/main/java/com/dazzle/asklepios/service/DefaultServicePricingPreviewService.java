@@ -67,6 +67,7 @@ public class DefaultServicePricingPreviewService {
     private final CoveragePreApprovalLimitService coveragePreApprovalLimitService;
     private final EligibilityContractApprovalService eligibilityContractApprovalService;
     private final EncounterDefaultProcedureService encounterDefaultProcedureService;
+    private final CoverageLetterBillingService coverageLetterBillingService;
 
     @Transactional(readOnly = true)
     public PreviewDefaultServicesPricingResult preview(
@@ -89,7 +90,7 @@ public class DefaultServicePricingPreviewService {
                 );
         if (inheritedCoverage.isPresent()) {
             coverageType = inheritedCoverage.get().coverageType();
-            insurance = coverageType == BillingCoverageType.INSURANCE
+            insurance = coverageType.isPayerCovered()
                     ? loadPatientInsurance(
                             request.patientId(),
                             inheritedCoverage.get().patientInsuranceId()
@@ -112,12 +113,13 @@ public class DefaultServicePricingPreviewService {
                     encounterCoverageService.findLinkedInsurance(encounter);
             if (linkedInsurance != null) {
                 LOG.warn(
-                        "[PREVIEW_PRICING] Request sent SELF_PAY but encounter already has insurance. "
-                                + "Using stored coverage. encounterId={} patientInsuranceId={}",
+                        "[PREVIEW_PRICING] Request sent SELF_PAY but encounter already has a payer. "
+                                + "Using stored coverage. encounterId={} coverageType={} patientInsuranceId={}",
                         encounterId,
+                        encounter.getCoverageType(),
                         linkedInsurance.getId()
                 );
-                coverageType = BillingCoverageType.INSURANCE;
+                coverageType = encounter.getCoverageType();
                 insurance = linkedInsurance;
             }
         }
@@ -280,6 +282,7 @@ public class DefaultServicePricingPreviewService {
     ) {
         ResolvedBillingPrice resolvedPrice;
         boolean insuranceVisit = insurance != null;
+        boolean coverageLetterVisit = insuranceVisit && insurance.isCoverageLetterAccount();
         boolean eligibilityInForce =
                 insuranceVisit
                         && insurancePatientShareCalculator.isLatestCoverageInForce(
@@ -301,17 +304,24 @@ public class DefaultServicePricingPreviewService {
                 insuranceVisit
                         && eligibilityInForce
                         && insurancePatientShareCalculator.usesNphiesContractRules(insurance);
-        boolean coveredByInsurance =
-                insuranceVisit
+        // A coverage letter covers by its own service scope, not by the payer price list.
+        String coverageLetterCashReason = coverageLetterVisit
+                ? coverageLetterBillingService.cashReason(insurance, previewItem)
+                : null;
+        boolean coveredByInsurance = coverageLetterVisit
+                ? coverageLetterCashReason == null
+                : insuranceVisit
                         && eligibilityInForce
                         && (contractRulesCoverVisit || resolvedPrice.resolvedFromPriceList());
         boolean requiresCashConfirmation = insuranceVisit && !coveredByInsurance;
         String notCoveredReason = null;
 
         if (requiresCashConfirmation) {
-            notCoveredReason = eligibilityInForce
-                    ? InsurancePriceListCoverageService.NOT_IN_INSURANCE_PRICE_LIST
-                    : InsurancePriceListCoverageService.ELIGIBILITY_NOT_IN_FORCE;
+            notCoveredReason = coverageLetterVisit
+                    ? coverageLetterCashReason
+                    : eligibilityInForce
+                            ? InsurancePriceListCoverageService.NOT_IN_INSURANCE_PRICE_LIST
+                            : InsurancePriceListCoverageService.ELIGIBILITY_NOT_IN_FORCE;
 
             if (pricingCoverage != BillingCoverageType.SELF_PAY) {
                 resolvedPrice = billingEngineService.resolvePricing(

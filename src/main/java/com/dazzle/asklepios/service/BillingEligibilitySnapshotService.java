@@ -140,6 +140,10 @@ public class BillingEligibilitySnapshotService {
                 );
 
         PatientInsurance insurance = resolveInsurance(encounter, encounter.getPatientInsuranceId());
+        if (insurance != null && insurance.isCoverageLetterAccount()) {
+            // Coverage letter lines were priced and split on the letter when billed; no eligibility to check.
+            return;
+        }
         if (insurance != null && !requiresWaseelEligibilityFreeze(insurance)) {
             if (!insurancePatientShareCalculator.isLatestCoverageInForce(insurance)) {
                 throw new BadRequestAlertException(

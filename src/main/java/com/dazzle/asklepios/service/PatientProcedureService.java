@@ -338,7 +338,7 @@ public class PatientProcedureService {
             PatientServiceAndProduct billingItem,
             BillingCoverageType encounterCoverage
     ) {
-        if (encounterCoverage != BillingCoverageType.INSURANCE) {
+        if (!encounterCoverage.isPayerCovered()) {
             LOG.info(
                     "[PROCEDURE_CREATE] Step 4 — self pay, continuing billing. encounterId={} pspId={}",
                     encounter.getId(),
@@ -562,7 +562,7 @@ public class PatientProcedureService {
                 .billingInvoiceItemId(null)
                 .notes(notes);
 
-        if (encounterCoverage != BillingCoverageType.INSURANCE) {
+        if (!encounterCoverage.isPayerCovered()) {
             builder
                     .preAuthorizationStatus(PreAuthorizationStatus.NOT_REQUIRED)
                     .preAuthorizationRequired(false)
