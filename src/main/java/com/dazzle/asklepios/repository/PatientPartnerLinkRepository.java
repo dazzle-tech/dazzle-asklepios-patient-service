@@ -10,4 +10,7 @@ import java.util.Optional;
 public interface PatientPartnerLinkRepository extends JpaRepository<PatientPartnerLink, Long> {
 
     Optional<PatientPartnerLink> findByPatientId(Long patientId);
+
+    /** The partner id is not unique in this table; the newest link wins. */
+    Optional<PatientPartnerLink> findFirstByPartnerPatientIdOrderByIdDesc(String partnerPatientId);
 }
