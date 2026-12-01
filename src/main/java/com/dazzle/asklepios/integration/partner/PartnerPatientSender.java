@@ -228,8 +228,14 @@ public class PartnerPatientSender {
                         nextOfKinRepository.findByPatientId(patientId));
                 PatientPartnerOutbox row = outboxRepository.findByPatientId(patientId).orElse(null);
                 // Ask's own facility (the one the user saved in); the partner maps it on its side.
-                Map<String, Object> message = builder.build(data, type, targetPatientId,
-                        row == null ? null : row.getFacilityId(), row == null ? null : row.getFacilityName());
+                // Saves without a logged-in facility (the mobile app) use the configured default.
+                Long facilityId = row == null ? null : row.getFacilityId();
+                String facilityName = row == null ? null : row.getFacilityName();
+                if (facilityId == null) {
+                    facilityId = properties.getDefaultFacilityId();
+                    facilityName = null;
+                }
+                Map<String, Object> message = builder.build(data, type, targetPatientId, facilityId, facilityName);
 
                 String error = send(patientId, type, String.valueOf(message.get("messageId")),
                         objectMapper.writeValueAsString(message));
