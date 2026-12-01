@@ -237,28 +237,32 @@ public class PartnerPatientSender {
                 }
                 Map<String, Object> message = builder.build(data, type, targetPatientId, facilityId, facilityName);
 
-                String error = send(patientId, type, String.valueOf(message.get("messageId")),
-                        objectMapper.writeValueAsString(message));
-                if (error == null) {
+                String body = objectMapper.writeValueAsString(message);
+                SendResult result = send(patientId, type, String.valueOf(message.get("messageId")), body);
+                if (result.error() == null) {
                     outboxRepository.deleteByPatientId(patientId);
                 } else {
-                    failed(patientId, error);
+                    failed(patientId, result.error(), body, result.response());
                 }
             } catch (Exception e) {
                 LOG.warn("[PARTNER] could not send the message for patientId={}: {}", patientId, e.getMessage());
-                failed(patientId, "not sent: " + e.getMessage());
+                failed(patientId, "not sent: " + e.getMessage(), null, null);
             }
         }
     }
 
     /** Keeps the error on the outbox row and plans the next try, unless the tries are used up. */
-    private void failed(Long patientId, String error) {
+    private void failed(Long patientId, String error, String payload, String response) {
         try {
             PatientPartnerOutbox row = outboxRepository.findByPatientId(patientId)
                     .orElseGet(() -> PatientPartnerOutbox.builder().patientId(patientId).build());
             row.setAttempts(row.getAttempts() + 1);
             row.setLastError(error.length() > 500 ? error.substring(0, 500) : error);
             row.setLastAttemptAt(Instant.now());
+            if (payload != null) {
+                row.setLastPayload(payload);
+            }
+            row.setLastResponse(response);
             outboxRepository.save(row);
             if (row.getAttempts() >= MAX_ATTEMPTS) {
                 LOG.warn("[PARTNER] patientId={} not sent after {} tries; left in patient_partner_outbox",
@@ -271,8 +275,11 @@ public class PartnerPatientSender {
         }
     }
 
-    /** Posts one message and logs the outcome. Returns null when accepted, else the reason. Never throws. */
-    String send(Long patientId, String messageType, String messageId, String body) {
+    /** The outcome of one send: error is null when the partner accepted; response is its full answer, if any. */
+    record SendResult(String error, String response) {}
+
+    /** Posts one message and logs the outcome. Never throws. */
+    SendResult send(Long patientId, String messageType, String messageId, String body) {
         if (properties.isLogPayload()) {
             // local testing only: the message holds the patient's personal data
             LOG.info("[PARTNER] {} patientId={} sending:\n{}", messageType, patientId, body);
@@ -292,26 +299,27 @@ public class PartnerPatientSender {
                 LOG.info("[PARTNER] {} patientId={} accepted: partnerPatientId={} registrationNumber={} message={}",
                         messageType, patientId, text(answer, "patientId"), text(answer, "registrationNumber"),
                         text(answer, "message"));
-                saveLink(patientId, text(answer, "patientId"), text(answer, "registrationNumber"), messageId);
-                return null;
+                saveLink(patientId, text(answer, "patientId"), text(answer, "registrationNumber"), messageId,
+                        body, response.getBody());
+                return new SendResult(null, response.getBody());
             }
             String reason = "not accepted: HTTP " + response.getStatusCode().value()
                     + " resultCode=" + text(answer, "resultCode")
                     + " message=" + (answer == null ? shorten(response.getBody()) : text(answer, "message"));
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
-            return reason;
+            return new SendResult(reason, "HTTP " + response.getStatusCode().value() + " " + response.getBody());
         } catch (LoginFailedException e) {
             String reason = "login failed: " + e.getMessage();
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
-            return reason;
+            return new SendResult(reason, reason);
         } catch (RestClientResponseException e) {
             String reason = "rejected: HTTP " + e.getStatusCode().value() + " " + shorten(e.getResponseBodyAsString());
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
-            return reason;
+            return new SendResult(reason, "HTTP " + e.getStatusCode().value() + " " + e.getResponseBodyAsString());
         } catch (Exception e) {
             String reason = "partner not reachable: " + e.getMessage();
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
-            return reason;
+            return new SendResult(reason, reason);
         }
     }
 
@@ -472,7 +480,8 @@ public class PartnerPatientSender {
     }
 
     /** Keeps the partner's id for this patient; an answer without one changes nothing. Never throws. */
-    private void saveLink(Long patientId, String partnerPatientId, String registrationNumber, String messageId) {
+    private void saveLink(Long patientId, String partnerPatientId, String registrationNumber, String messageId,
+                          String payload, String response) {
         if (partnerPatientId == null || partnerPatientId.isBlank()) {
             LOG.warn("[PARTNER] patientId={} accepted without a partner patientId; nothing to link", patientId);
             return;
@@ -486,6 +495,8 @@ public class PartnerPatientSender {
             }
             link.setLastMessageId(messageId);
             link.setLastSentAt(Instant.now());
+            link.setLastPayload(payload);
+            link.setLastResponse(response);
             linkRepository.save(link);
         } catch (Exception e) {
             LOG.warn("[PARTNER] patientId={} accepted but the link could not be saved: {}", patientId, e.getMessage());

@@ -47,4 +47,12 @@ public class PatientPartnerLink implements Serializable {
 
     @Column(name = "last_sent_at")
     private Instant lastSentAt;
+
+    /** The last message sent (JSON), to check a send without the logs. */
+    @Column(name = "last_payload", columnDefinition = "text")
+    private String lastPayload;
+
+    /** The partner's full answer to it (or the error when there was no answer). */
+    @Column(name = "last_response", columnDefinition = "text")
+    private String lastResponse;
 }
