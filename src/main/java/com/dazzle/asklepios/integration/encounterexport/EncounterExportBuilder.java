@@ -46,6 +46,33 @@ import com.dazzle.asklepios.domain.ReviewOfSystem;
 import com.dazzle.asklepios.domain.TelephonicConsultation;
 import com.dazzle.asklepios.domain.UrgentCareMedicationOrder;
 import com.dazzle.asklepios.domain.VitalSigns;
+import com.dazzle.asklepios.domain.CurrentMedication;
+import com.dazzle.asklepios.domain.DentalChart;
+import com.dazzle.asklepios.domain.DentalChartProgressNote;
+import com.dazzle.asklepios.domain.DentalChartTooth;
+import com.dazzle.asklepios.domain.DentalHistory;
+import com.dazzle.asklepios.domain.DentalPlannedTreatment;
+import com.dazzle.asklepios.domain.DentalProcedure;
+import com.dazzle.asklepios.domain.DentalTreatmentPlan;
+import com.dazzle.asklepios.domain.DentalTreatmentSession;
+import com.dazzle.asklepios.domain.DialysisFlowReading;
+import com.dazzle.asklepios.domain.DialysisMedication;
+import com.dazzle.asklepios.domain.DialysisSession;
+import com.dazzle.asklepios.domain.EmergencyTriage;
+import com.dazzle.asklepios.domain.EncounterAmbient;
+import com.dazzle.asklepios.domain.ExternalLabResult;
+import com.dazzle.asklepios.domain.ExternalRadiologyReport;
+import com.dazzle.asklepios.domain.FLACCPainScale;
+import com.dazzle.asklepios.domain.FamilyHistory;
+import com.dazzle.asklepios.domain.GlasgowComaScaleAssessment;
+import com.dazzle.asklepios.domain.Hospitalization;
+import com.dazzle.asklepios.domain.NephrologyKidneyAssessment;
+import com.dazzle.asklepios.domain.NephrologyRenalFunction;
+import com.dazzle.asklepios.domain.NephrologyTreatmentPlan;
+import com.dazzle.asklepios.domain.PatientActivity;
+import com.dazzle.asklepios.domain.PatientProblem;
+import com.dazzle.asklepios.domain.SocialHistory;
+import com.dazzle.asklepios.domain.SurgicalHistory;
 import com.dazzle.asklepios.repository.ApLovValueRepository;
 import com.dazzle.asklepios.repository.PatientPartnerLinkRepository;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
@@ -88,7 +115,7 @@ public class EncounterExportBuilder {
     private static final Logger LOG = LoggerFactory.getLogger(EncounterExportBuilder.class);
     private static final Pattern LOV_KEY = Pattern.compile("\\d{12,20}");
 
-    /** JSON name -> records linked to the visit. Phase 1: what any visit can have (no specialty sheets). */
+    /** JSON name -> records linked to the visit: what any visit can have, then the specialty sheets. */
     static final Map<String, Class<?>> SECTIONS = new LinkedHashMap<>();
 
     static {
@@ -120,10 +147,60 @@ public class EncounterExportBuilder {
         SECTIONS.put("servicesAndProducts", PatientServiceAndProduct.class);
         SECTIONS.put("bedAssignments", EncounterAssignToBed.class);
         SECTIONS.put("dischargeLog", EncounterDischargeLog.class);
+        // specialty sheets
+        SECTIONS.put("emergencyTriage", EmergencyTriage.class);
+        SECTIONS.put("glasgowComaScale", GlasgowComaScaleAssessment.class);
+        SECTIONS.put("flaccPainScale", FLACCPainScale.class);
+        SECTIONS.put("dentalCharts", DentalChart.class);
+        SECTIONS.put("dentalHistory", DentalHistory.class);
+        SECTIONS.put("dentalProcedures", DentalProcedure.class);
+        SECTIONS.put("dentalTreatmentPlans", DentalTreatmentPlan.class);
+        SECTIONS.put("dentalPlannedTreatments", DentalPlannedTreatment.class);
+        SECTIONS.put("dialysisSessions", DialysisSession.class);
+        SECTIONS.put("kidneyAssessments", NephrologyKidneyAssessment.class);
+        SECTIONS.put("renalFunction", NephrologyRenalFunction.class);
+        SECTIONS.put("nephrologyTreatmentPlans", NephrologyTreatmentPlan.class);
+        SECTIONS.put("ambientScribe", EncounterAmbient.class);
+        SECTIONS.put("externalLabResults", ExternalLabResult.class);
+        SECTIONS.put("externalRadiologyReports", ExternalRadiologyReport.class);
+        SECTIONS.put("activities", PatientActivity.class);
     }
+
+    /** Sections whose link to the visit is not a plain encounterId / encounter column. */
+    private static final Map<Class<?>, String> WHERE = Map.of(
+            DentalTreatmentPlan.class, "e.originEncounter.id = :id",
+            // planned in this visit, or carried out in it
+            DentalPlannedTreatment.class, "e.encounterId = :id or e.executionEncounter.id = :id");
 
     /** Child lists kept inside their record (all other child lists are left out). */
     private static final Map<Class<?>, Set<String>> EXPAND = Map.of(PatientPrescription.class, Set.of("medications"));
+
+    /** Child records stored in their own table, put inside their parent record. */
+    private record Child(String section, String name, Class<?> type, String parentPath) {
+        /** The key the parent id has in the flattened child, e.g. treatmentPlan.id -> treatmentPlanId. */
+        String parentKey() {
+            return parentPath.endsWith(".id") ? parentPath.substring(0, parentPath.length() - 3) + "Id" : parentPath;
+        }
+    }
+
+    private static final List<Child> CHILDREN = List.of(
+            new Child("dentalCharts", "teeth", DentalChartTooth.class, "chartId"),
+            new Child("dentalCharts", "progressNotes", DentalChartProgressNote.class, "chartId"),
+            new Child("dentalTreatmentPlans", "sessions", DentalTreatmentSession.class, "treatmentPlan.id"),
+            new Child("dialysisSessions", "flowReadings", DialysisFlowReading.class, "dialysisSessionId"),
+            new Child("dialysisSessions", "medications", DialysisMedication.class, "dialysisSessionId"));
+
+    /** The patient's history as it stands when the visit is exported (not tied to one visit). */
+    private static final Map<String, Class<?>> HISTORY = new LinkedHashMap<>();
+
+    static {
+        HISTORY.put("problems", PatientProblem.class);
+        HISTORY.put("currentMedications", CurrentMedication.class);
+        HISTORY.put("surgicalHistory", SurgicalHistory.class);
+        HISTORY.put("familyHistory", FamilyHistory.class);
+        HISTORY.put("socialHistory", SocialHistory.class);
+        HISTORY.put("hospitalizations", Hospitalization.class);
+    }
 
     private final EntityManager em;
     private final PatientPartnerLinkRepository links;
@@ -171,7 +248,14 @@ public class EncounterExportBuilder {
         SECTIONS.forEach((name, type) -> clinical.put(name, section(type, encounterId, flattener)));
         addIcd(castList(clinical.get("diagnoses")));
         clinical.put("diagnosticOrders", diagnosticOrders(castList(clinical.get("diagnosticOrders")), flattener));
+        CHILDREN.forEach(child -> addChildren(castList(clinical.get(child.section())), child, flattener));
         message.put("clinical", clinical);
+
+        Map<String, Object> history = new LinkedHashMap<>();
+        Long patientId = encounter.getPatient() == null ? null : encounter.getPatient().getId();
+        HISTORY.forEach((name, type) -> history.put(name, patientId == null ? List.of()
+                : rows(type, "e.patient.id = :id", patientId, flattener)));
+        message.put("patientHistory", history);
 
         resolveLovs(message);
         return message;
@@ -226,24 +310,48 @@ public class EncounterExportBuilder {
 
     // ---- medical records -----------------------------------------------------------------------------
 
-    /** All records of one table for the visit, oldest first; a table that cannot be read is reported, not fatal. */
+    /** All records of one table for the visit, oldest first. */
     private Object section(Class<?> type, Long encounterId, EntityFlattener flattener) {
-        try {
+        String where = WHERE.get(type);
+        if (where == null) {
             EntityType<?> entity = em.getMetamodel().entity(type);
-            String path = has(entity, "encounterId") ? "e.encounterId"
-                    : has(entity, "encounter") ? "e.encounter.id" : null;
-            if (path == null) {
-                return List.of();
-            }
-            List<?> rows = em.createQuery("select e from " + entity.getName() + " e where " + path
-                    + " = :id order by e.id", type).setParameter("id", encounterId).getResultList();
+            where = has(entity, "encounterId") ? "e.encounterId = :id"
+                    : has(entity, "encounter") ? "e.encounter.id = :id" : null;
+        }
+        return where == null ? List.of() : rows(type, where, encounterId, flattener);
+    }
+
+    /** The rows of one table matching the condition, oldest first; a table that cannot be read is reported. */
+    private Object rows(Class<?> type, String where, Long id, EntityFlattener flattener) {
+        try {
+            String name = em.getMetamodel().entity(type).getName();
+            List<?> rows = em.createQuery("select e from " + name + " e where " + where + " order by e.id", type)
+                    .setParameter("id", id).getResultList();
             Set<String> expand = EXPAND.getOrDefault(type, Set.of());
             return rows.stream().map(r -> flattener.flatten(r, expand)).collect(Collectors.toList());
         } catch (Exception e) {
-            LOG.warn("[ENCOUNTER-EXPORT] encounterId={} could not read {}: {}", encounterId, type.getSimpleName(),
-                    e.getMessage());
+            LOG.warn("[ENCOUNTER-EXPORT] id={} could not read {}: {}", id, type.getSimpleName(), e.getMessage());
             return Map.of("error", "not read: " + e.getClass().getSimpleName());
         }
+    }
+
+    /** Puts each child row inside its parent record, under child.name(). */
+    private void addChildren(List<Map<String, Object>> parents, Child child, EntityFlattener flattener) {
+        if (parents.isEmpty()) {
+            return;
+        }
+        List<Object> ids = parents.stream().map(p -> p.get("id")).filter(Objects::nonNull).toList();
+        Map<Object, List<Map<String, Object>>> byParent = new HashMap<>();
+        try {
+            String name = em.getMetamodel().entity(child.type()).getName();
+            em.createQuery("select c from " + name + " c where c." + child.parentPath() + " in :ids order by c.id",
+                            child.type()).setParameter("ids", ids).getResultList().stream()
+                    .map(flattener::flatten)
+                    .forEach(c -> byParent.computeIfAbsent(c.get(child.parentKey()), k -> new ArrayList<>()).add(c));
+        } catch (Exception e) {
+            LOG.warn("[ENCOUNTER-EXPORT] could not read {}: {}", child.type().getSimpleName(), e.getMessage());
+        }
+        parents.forEach(p -> p.put(child.name(), byParent.getOrDefault(p.get("id"), List.of())));
     }
 
     /** Orders with their tests; each test with its setup name, samples, results and report. */

@@ -281,3 +281,5 @@ application:
       token-field: ${PARTNER_TOKEN_FIELD:SessionKey}   # field of the login answer that holds the token
       coalesce-ms: ${PARTNER_COALESCE_MS:15000}   # saves of one patient within 15 s go out as one message
       default-facility-id: ${PARTNER_DEFAULT_FACILITY_ID:1}   # sent when a save has no logged-in facility (mobile app)
+      visit-folder: ${PARTNER_VISIT_FOLDER:}   # shared patients folder for the visit JSON on closing; empty = off
+      visit-retry-ms: ${PARTNER_VISIT_RETRY_MS:300000}   # visits waiting for their file are tried again this often

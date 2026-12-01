@@ -55,6 +55,17 @@ public class PartnerProperties {
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
 
+    /** Main folder on the shared server; each closed visit goes to <folder>/<askId>_<partnerId>/ASK_<visit>.json. Empty = off. */
+    private String visitFolder;
+
+    /** How often visits still waiting for their file are tried again. */
+    private long visitRetryMs = 300000;
+
+    public String getVisitFolder() { return visitFolder; }
+    public void setVisitFolder(String visitFolder) { this.visitFolder = visitFolder; }
+    public boolean isVisitExportOn() { return visitFolder != null && !visitFolder.isBlank(); }
+    public long getVisitRetryMs() { return visitRetryMs; }
+    public void setVisitRetryMs(long visitRetryMs) { this.visitRetryMs = visitRetryMs; }
     public Long getDefaultFacilityId() { return defaultFacilityId; }
     public void setDefaultFacilityId(Long defaultFacilityId) { this.defaultFacilityId = defaultFacilityId; }
     public boolean isLogPayload() { return logPayload; }
