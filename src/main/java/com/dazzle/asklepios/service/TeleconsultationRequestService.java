@@ -106,11 +106,17 @@ public class TeleconsultationRequestService {
                 searchSpec(facilityId, status, priority, patientName),
                 pageable
         );
-        Map<Long, TreatmentStatus> visitStatusByEncounterId = visitStatuses(page.getContent());
-        return page.map(request -> TeleconsultationRequestVM.of(
-                request,
-                request.getEncounterId() == null ? null : visitStatusByEncounterId.get(request.getEncounterId())
-        ));
+        Map<Long, PatientEncounter> encounters = encountersById(page.getContent());
+        return page.map(request -> {
+            PatientEncounter encounter = request.getEncounterId() == null
+                    ? null
+                    : encounters.get(request.getEncounterId());
+            return TeleconsultationRequestVM.of(
+                    request,
+                    encounter == null ? null : encounter.getStatus(),
+                    encounter == null ? null : encounter.getEncounterNumber()
+            );
+        });
     }
 
     public TeleconsultationRequestVM accept(Long id) {
@@ -337,16 +343,17 @@ public class TeleconsultationRequestService {
     }
 
     private TeleconsultationRequestVM toVm(TeleconsultationRequest request) {
-        TreatmentStatus visitStatus = null;
-        if (request.getEncounterId() != null) {
-            visitStatus = patientEncounterRepository.findById(request.getEncounterId())
-                    .map(PatientEncounter::getStatus)
-                    .orElse(null);
-        }
-        return TeleconsultationRequestVM.of(request, visitStatus);
+        PatientEncounter encounter = request.getEncounterId() == null
+                ? null
+                : patientEncounterRepository.findById(request.getEncounterId()).orElse(null);
+        return TeleconsultationRequestVM.of(
+                request,
+                encounter == null ? null : encounter.getStatus(),
+                encounter == null ? null : encounter.getEncounterNumber()
+        );
     }
 
-    private Map<Long, TreatmentStatus> visitStatuses(List<TeleconsultationRequest> requests) {
+    private Map<Long, PatientEncounter> encountersById(List<TeleconsultationRequest> requests) {
         List<Long> encounterIds = requests.stream()
                 .map(TeleconsultationRequest::getEncounterId)
                 .filter(id -> id != null)
@@ -356,7 +363,7 @@ public class TeleconsultationRequestService {
             return Map.of();
         }
         return patientEncounterRepository.findAllById(encounterIds).stream()
-                .collect(Collectors.toMap(PatientEncounter::getId, PatientEncounter::getStatus));
+                .collect(Collectors.toMap(PatientEncounter::getId, encounter -> encounter));
     }
 
     private Specification<TeleconsultationRequest> searchSpec(

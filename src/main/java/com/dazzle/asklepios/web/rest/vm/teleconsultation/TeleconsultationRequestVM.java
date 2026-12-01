@@ -11,12 +11,14 @@ public record TeleconsultationRequestVM(
         Long id,
         Long patientId,
         String patientName,
+        String patientMrn,
         Long facilityId,
         Long departmentId,
         String chiefComplaint,
         TeleconsultationPriority priority,
         TeleconsultationRequestStatus status,
         Long encounterId,
+        String encounterNumber,
         TreatmentStatus visitStatus,
         String progressNote,
         Instant requestedAt,
@@ -36,7 +38,11 @@ public record TeleconsultationRequestVM(
         Instant completedAt,
         String completedBy
 ) {
-    public static TeleconsultationRequestVM of(TeleconsultationRequest request, TreatmentStatus visitStatus) {
+    public static TeleconsultationRequestVM of(
+            TeleconsultationRequest request,
+            TreatmentStatus visitStatus,
+            String encounterNumber
+    ) {
         Patient patient = request.getPatient();
         String patientName = patient == null
                 ? null
@@ -46,12 +52,14 @@ public record TeleconsultationRequestVM(
                 request.getId(),
                 patient == null ? null : patient.getId(),
                 patientName,
+                patient == null ? null : patient.getMedicalRecordNumber(),
                 request.getFacilityId(),
                 request.getDepartmentId(),
                 request.getChiefComplaint(),
                 request.getPriority(),
                 request.getStatus(),
                 request.getEncounterId(),
+                encounterNumber,
                 visitStatus,
                 request.getProgressNote(),
                 request.getRequestedAt(),
