@@ -47,7 +47,8 @@ public class PatientOtpAuthenticationService {
     private final NotificationHelper notificationHelper;
 
 
-    public void requestOtp(PatientOtpRequestDTO request) {
+    /** Creates and sends a new OTP; returns it so a demo setup can show it (see patient.portal.return-otp). */
+    public String requestOtp(PatientOtpRequestDTO request) {
 
         if (request == null
                 || request.primaryDocumentNumber() == null
@@ -145,6 +146,7 @@ public class PatientOtpAuthenticationService {
                 "Patient OTP generated successfully. patientId={}",
                 patient.getId()
         );
+        return otp;
     }
 
     public Long verifyOtp(PatientOtpVerifyDTO request) {

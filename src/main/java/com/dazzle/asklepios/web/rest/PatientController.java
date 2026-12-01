@@ -60,6 +60,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static com.dazzle.asklepios.security.SecurityUtils.AUTHORITIES_CLAIM;
@@ -77,6 +78,10 @@ public class PatientController {
 
     private final JwtEncoder jwtEncoder;
     private final PatientOtpAuthenticationService patientOtpAuthenticationService;
+
+    /** Demo only: request-otp answers with the OTP itself (no SMS on the demo). Never on in production. */
+    @Value("${patient.portal.return-otp:false}")
+    private boolean returnOtp;
 
     @Value("${patient.security.authentication.jwt.token-validity-in-seconds:0}")
     private long tokenValidityInSeconds;
@@ -598,7 +603,7 @@ public class PatientController {
     }
 
     @PostMapping("/patient-portal/request-otp")
-    public ResponseEntity<Void> requestPatientOtp(
+    public ResponseEntity<Map<String, String>> requestPatientOtp(
             @Valid @RequestBody PatientOtpRequestDTO request
     ) {
         LOG.debug(
@@ -606,9 +611,9 @@ public class PatientController {
                 request.primaryDocumentNumber()
         );
 
-        patientOtpAuthenticationService.requestOtp(request);
+        String otp = patientOtpAuthenticationService.requestOtp(request);
 
-        return ResponseEntity.ok().build();
+        return returnOtp ? ResponseEntity.ok(Map.of("otp", otp)) : ResponseEntity.ok().build();
     }
 
     @PostMapping("/patient-portal/verify-login-otp")

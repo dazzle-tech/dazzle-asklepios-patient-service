@@ -190,3 +190,5 @@ patient:
     # and POST /api/patient/external.
     # Callers send it in the X-Portal-Secret header. Set PATIENT_PORTAL_SECRET in each environment.
     secret: ${PATIENT_PORTAL_SECRET:}
+    # Demo (ai-main) only: request-otp returns the OTP in its answer, since the demo sends no SMS.
+    return-otp: ${PATIENT_PORTAL_RETURN_OTP:true}

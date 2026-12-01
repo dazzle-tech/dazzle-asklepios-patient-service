@@ -225,6 +225,8 @@ patient:
     # and POST /api/patient/external.
     # Callers send it in the X-Portal-Secret header. Set PATIENT_PORTAL_SECRET in each environment.
     secret: ${PATIENT_PORTAL_SECRET:}
+    # Demo only: request-otp returns the OTP in its answer. Keep false everywhere else.
+    return-otp: ${PATIENT_PORTAL_RETURN_OTP:false}
   security:
 
 # Changing a prescription after it was submitted (add/edit/cancel a medication, resend to the pharmacy),
