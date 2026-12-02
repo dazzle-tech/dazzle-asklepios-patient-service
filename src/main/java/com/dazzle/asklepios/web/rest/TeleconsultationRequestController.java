@@ -69,7 +69,6 @@ public class TeleconsultationRequestController {
      * Mobile patient list: returns teleconsultation requests for the authenticated patient.
      * Optional filters: facilityId, status. Sort example: requestedAt,desc.
      */
-    @PreAuthorize("hasAuthority('" + AuthoritiesConstants.PATIENT + "')")
     @GetMapping("/teleconsultation-requests/mobile")
     public ResponseEntity<List<TeleconsultationRequestVM>> searchForAuthenticatedPatient(
             @RequestParam(required = false) Long facilityId,
