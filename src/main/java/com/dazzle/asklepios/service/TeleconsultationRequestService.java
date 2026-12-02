@@ -47,8 +47,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @RequiredArgsConstructor
@@ -134,19 +136,21 @@ public class TeleconsultationRequestService {
                 searchSpec(facilityId, status, priority, patientName, departmentId),
                 pageable
         );
-        Map<Long, PatientEncounter> encounters = encountersById(page.getContent());
-        Map<Long, String> departmentNames = departmentNames(page.getContent());
-        return page.map(request -> {
-            PatientEncounter encounter = request.getEncounterId() == null
-                    ? null
-                    : encounters.get(request.getEncounterId());
-            return TeleconsultationRequestVM.of(
-                    request,
-                    encounter == null ? null : encounter.getStatus(),
-                    encounter == null ? null : encounter.getEncounterNumber(),
-                    departmentNames.get(request.getDepartmentId())
-            );
-        });
+        return toVmPage(page);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<TeleconsultationRequestVM> searchForAuthenticatedPatient(
+            Long facilityId,
+            TeleconsultationRequestStatus status,
+            Pageable pageable
+    ) {
+        Patient patient = requireAuthenticatedPatient();
+        Page<TeleconsultationRequest> page = requestRepository.findAll(
+                patientSearchSpec(patient.getId(), facilityId, status),
+                pageable
+        );
+        return toVmPage(page);
     }
 
     public TeleconsultationRequestVM accept(Long id) {
@@ -592,6 +596,22 @@ public class TeleconsultationRequestService {
                 .collect(Collectors.toMap(PatientEncounter::getId, encounter -> encounter));
     }
 
+    private Page<TeleconsultationRequestVM> toVmPage(Page<TeleconsultationRequest> page) {
+        Map<Long, PatientEncounter> encounters = encountersById(page.getContent());
+        Map<Long, String> departmentNames = departmentNames(page.getContent());
+        return page.map(request -> {
+            PatientEncounter encounter = request.getEncounterId() == null
+                    ? null
+                    : encounters.get(request.getEncounterId());
+            return TeleconsultationRequestVM.of(
+                    request,
+                    encounter == null ? null : encounter.getStatus(),
+                    encounter == null ? null : encounter.getEncounterNumber(),
+                    departmentNames.get(request.getDepartmentId())
+            );
+        });
+    }
+
     private Specification<TeleconsultationRequest> searchSpec(
             Long facilityId,
             TeleconsultationRequestStatus status,
@@ -620,6 +640,44 @@ public class TeleconsultationRequestService {
             }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
+    }
+
+    private Specification<TeleconsultationRequest> patientSearchSpec(
+            Long patientId,
+            Long facilityId,
+            TeleconsultationRequestStatus status
+    ) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("patient").get("id"), patientId));
+            if (facilityId != null) {
+                predicates.add(cb.equal(root.get("facilityId"), facilityId));
+            }
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+    }
+
+    private Patient requireAuthenticatedPatient() {
+        if (!SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.PATIENT)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Patient authority required");
+        }
+        String mrn = SecurityUtils.getCurrentUserLogin()
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .orElseThrow(() -> new BadRequestAlertException(
+                        "Authenticated patient identity is required",
+                        ENTITY,
+                        "identity.required"
+                ));
+        return patientRepository.findByMedicalRecordNumber(mrn)
+                .orElseThrow(() -> new NotFoundAlertException(
+                        "Patient not found for authenticated medical record number",
+                        "patient",
+                        "notfound"
+                ));
     }
 
     private String currentUsername() {
