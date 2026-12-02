@@ -1,6 +1,7 @@
 package com.dazzle.asklepios.domain;
 
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimSubType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 import jakarta.persistence.Column;
@@ -78,6 +79,18 @@ public class ClaimRequest extends AbstractAuditingEntity<Long> implements Serial
     @Column(name = "total_net", precision = 19, scale = 2)
     private BigDecimal totalNet;
 
+    /**
+     * Amount the insurance approved, as returned by Waseel. It can be lower than {@code totalNet}
+     * when only part of the claim is approved. Nothing is recalculated from it.
+     */
+    @Column(name = "approved_amount", precision = 19, scale = 2)
+    private BigDecimal approvedAmount;
+
+    /** Payer decision as Waseel's claim search reports it. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "waseel_status", length = 50)
+    private WaseelClaimStatus waseelStatus;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 50)
     private ClaimStatus status;
@@ -101,9 +114,29 @@ public class ClaimRequest extends AbstractAuditingEntity<Long> implements Serial
     private Instant submittedAt;
 
     /**
-     * Shared by every claim created in one submit action.
-     * Format: SET-{sequence}.
+     * Statement number, format SET-{sequence}.
+     * New invoices receive it when they are grouped, before submission.
+     * Older accepted claims keep the number assigned after Waseel accepted them.
+     * A rejected invoice is cleared so it can join a new statement.
      */
     @Column(name = "settlement_no", length = 50)
     private String settlementNo;
+
+    /**
+     * When the account was settled after the payer decision: the approved amount was taken off
+     * the insurance balance and any unapproved part moved to the patient as debt.
+     */
+    @Column(name = "settled_at")
+    private Instant settledAt;
+
+    @Column(name = "settled_by", length = 50)
+    private String settledBy;
+
+    /** Unapproved part of the visit insurance balance that moved to the patient when the account was settled. */
+    @Column(name = "settled_patient_debt", precision = 19, scale = 2)
+    private BigDecimal settledPatientDebt;
+
+    /** The logged Waseel response whose decision the settlement was based on. */
+    @Column(name = "settlement_response_log_id")
+    private Long settlementResponseLogId;
 }

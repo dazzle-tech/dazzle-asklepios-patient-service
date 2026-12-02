@@ -233,6 +233,28 @@ prescription:
   edit-after-submit:
     enabled: ${PRESCRIPTION_EDIT_AFTER_SUBMIT_ENABLED:true}
 
+# ZATCA e-invoicing through the EAPI installed on our server (Abacus Cambridge external API).
+# Off until the EAPI is installed: while disabled the settled claim invoice can be previewed but not sent.
+zatca:
+  enabled: ${ZATCA_ENABLED:false}
+  base-url: ${ZATCA_BASE_URL:https://localhost}
+  email: ${ZATCA_EMAIL:}
+  password: ${ZATCA_PASSWORD:}
+  timeout-seconds: ${ZATCA_TIMEOUT_SECONDS:30}
+  # The EAPI login token is reused for this long before logging in again
+  token-minutes: ${ZATCA_TOKEN_MINUTES:50}
+  # Tax invoice of a settled claim, issued to the insurance company
+  invoice:
+    # 1 = ARInvoicesStandard (tax invoice to a company)
+    e-invoice-type: ${ZATCA_CLAIM_INVOICE_TYPE:1}
+    # Item or Service
+    doc-type: ${ZATCA_CLAIM_DOC_TYPE:Service}
+    # CASH, CREDIT, BANK_TRANSFER or CARD_PAYMENT (sent as the EAPI code: 10, 30, 43, 48)
+    payment-terms: ${ZATCA_CLAIM_PAYMENT_TERMS:CREDIT}
+    # Sent when no line carries VAT (to confirm with finance)
+    zero-rate-reason-code: ${ZATCA_ZERO_RATE_REASON_CODE:VATEX-SA-HEA}
+    zero-rate-reason: ${ZATCA_ZERO_RATE_REASON:Private healthcare to citizen}
+
 # Nahdi pharmacy integration (prescriptions are sent to Nahdi on submit)
 nahdi:
   enabled: ${NAHDI_ENABLED:true}

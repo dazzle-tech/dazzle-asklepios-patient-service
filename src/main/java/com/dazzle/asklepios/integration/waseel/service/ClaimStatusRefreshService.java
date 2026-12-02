@@ -1,10 +1,19 @@
 package com.dazzle.asklepios.integration.waseel.service;
 
+import com.dazzle.asklepios.domain.ClaimItem;
 import com.dazzle.asklepios.domain.ClaimRequest;
+import com.dazzle.asklepios.domain.ClaimWaseelResponseLog;
+import com.dazzle.asklepios.domain.PatientEncounter;
+import com.dazzle.asklepios.domain.PatientInsurance;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimWaseelResponseSource;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimStatus;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimValidationError;
 import com.dazzle.asklepios.integration.waseel.dto.claim.WaseelClaimUploadResponse;
+import com.dazzle.asklepios.repository.ClaimItemRepository;
 import com.dazzle.asklepios.repository.ClaimRequestRepository;
+import com.dazzle.asklepios.repository.PatientEncounterRepository;
+import com.dazzle.asklepios.repository.PatientInsuranceRepository;
 import com.dazzle.asklepios.service.ClaimSettlementNumberService;
 import com.dazzle.asklepios.service.PatientActivityService;
 import com.dazzle.asklepios.web.rest.errors.NotFoundAlertException;
@@ -12,20 +21,26 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClientException;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 @Slf4j
 @Service
@@ -38,7 +53,18 @@ public class ClaimStatusRefreshService {
     private final ClaimPayloadValidationService claimPayloadValidationService;
     private final ObjectMapper objectMapper;
     private final PatientActivityService patientActivityService;
+    private final ClaimWaseelResponseLogService claimWaseelResponseLogService;
+    private final PatientInsuranceRepository patientInsuranceRepository;
+    private final PatientEncounterRepository patientEncounterRepository;
+    private final ClaimItemRepository claimItemRepository;
     private final Map<Long, TimedLookup> recentLookups = new ConcurrentHashMap<>();
+
+    /** Keys of the stored response JSON that hold Waseel's claim search results. */
+    private static final String CLAIM_SEARCH_KEY = "claimSearch";
+    private static final String REGISTRY_SEARCH_KEY = "claimTrackingSearch";
+
+    /** Length of claim_item.decision_reason. */
+    private static final int DECISION_REASON_LIMIT = 1000;
 
     @Transactional
     public ClaimRequest refresh(Long claimId) {
@@ -56,6 +82,8 @@ public class ClaimStatusRefreshService {
 
         List<ClaimValidationError> errors = new ArrayList<>();
         ClaimStatus statusBeforeSummary = claim.getStatus();
+        WaseelClaimStatus waseelStatusBefore = claim.getWaseelStatus();
+        BigDecimal approvedBefore = claim.getApprovedAmount();
 
         if (claim.getUploadId() != null) {
             try {
@@ -70,24 +98,9 @@ public class ClaimStatusRefreshService {
             }
         }
 
-        JsonNode claimSearch = null;
-        if (claim.getProvClaimNo() != null && !claim.getProvClaimNo().isBlank()) {
-            try {
-                String searchBody = waseelClaimService.searchClaimByProvClaimNo(claim.getProvClaimNo());
-                errors.addAll(parseWaseelErrors(searchBody));
-                claimSearch = readTree(searchBody);
-                claim.setResponseJson(mergeResponseJson(claim.getResponseJson(), searchBody));
-            } catch (HttpStatusCodeException ex) {
-                log.warn(
-                        "[CLAIM_REFRESH] Claim search failed claimId={} provClaimNo={} status={}",
-                        claimId,
-                        claim.getProvClaimNo(),
-                        ex.getStatusCode().value()
-                );
-            } catch (RestClientException ex) {
-                log.warn("[CLAIM_REFRESH] Claim search failed claimId={} provClaimNo={}",
-                        claimId, claim.getProvClaimNo(), ex);
-            }
+        JsonNode payerDecision = searchPayerDecision(claim);
+        if (payerDecision != null) {
+            claim.setResponseJson(mergeResponseJson(claim.getResponseJson(), REGISTRY_SEARCH_KEY, payerDecision.toString()));
         }
 
         errors.addAll(readStoredValidationErrors(claim.getValidationErrorsJson()));
@@ -110,16 +123,264 @@ public class ClaimStatusRefreshService {
         }
 
         claim.setValidationErrorsJson(toJson(dedupeErrors(errors)));
-        applyIndividualStatus(claim, claimSearch, errors, statusBeforeSummary, notAcceptedClaims);
-        if (assignSettlement) {
-            claimSettlementNumberService.syncSettlementNo(claim);
-        } else if (claim.getStatus() != ClaimStatus.ACCEPTED) {
-            claim.setSettlementNo(null);
+        applyIndividualStatus(claim, payerDecision, errors, statusBeforeSummary, notAcceptedClaims);
+        if (payerDecision != null) {
+            applyPayerDecision(claim, payerDecision);
+            applyItemDecisions(Map.of(claim.getId(), payerDecision));
         }
+        claimSettlementNumberService.applyAfterRefresh(claim, assignSettlement);
 
         ClaimRequest saved = claimRequestRepository.save(claim);
+        if (saved.getStatus() != statusBeforeSummary
+                || saved.getWaseelStatus() != waseelStatusBefore
+                || !sameAmount(approvedBefore, saved.getApprovedAmount())) {
+            claimWaseelResponseLogService.record(saved, ClaimWaseelResponseSource.CLAIM_REFRESH, saved.getResponseJson());
+        }
         patientActivityService.recordClaimStatus(saved);
         return saved;
+    }
+
+    /**
+     * Applies one claim search from Waseel to the given claims (id to provClaimNo). Claims are matched by provClaimNo;
+     * only the claims Waseel returned are loaded, and a claim it did not return is left unchanged. Each returned claim keeps
+     * Waseel's result as received under {@code claimTrackingSearch} in its response JSON, and every result that
+     * changed a claim is also appended to the claim's Waseel response log.
+     *
+     * @return number of claims whose status or approved amount changed
+     */
+    @Transactional
+    public int applySearchResults(Map<Long, String> provClaimNoById, JsonNode searchResults) {
+        Map<String, JsonNode> resultsByProvClaimNo = indexByProvClaimNo(searchResults);
+        List<Long> returnedIds = provClaimNoById.entrySet().stream()
+                .filter(entry -> resultsByProvClaimNo.containsKey(provClaimNoKey(entry.getValue())))
+                .map(Map.Entry::getKey)
+                .toList();
+        if (returnedIds.isEmpty()) {
+            return 0;
+        }
+
+        List<ClaimRequest> returned = new ArrayList<>();
+        List<ClaimRequest> changed = new ArrayList<>();
+        List<ClaimWaseelResponseLog> responseLogs = new ArrayList<>();
+        Map<Long, JsonNode> changedResults = new HashMap<>();
+        for (ClaimRequest claim : claimRequestRepository.findAllById(returnedIds)) {
+            JsonNode result = resultsByProvClaimNo.get(provClaimNoKey(claim.getProvClaimNo()));
+            if (result == null) {
+                continue;
+            }
+            claim.setResponseJson(mergeResponseJson(claim.getResponseJson(), REGISTRY_SEARCH_KEY, result.toString()));
+            returned.add(claim);
+            if (applySearchResult(claim, result)) {
+                changed.add(claim);
+                changedResults.put(claim.getId(), result);
+                responseLogs.add(claimWaseelResponseLogService.entry(
+                        claim,
+                        ClaimWaseelResponseSource.REGISTRY_SEARCH,
+                        result.toString()
+                ));
+            }
+        }
+
+        claimRequestRepository.saveAll(returned);
+        claimWaseelResponseLogService.saveAll(responseLogs);
+        applyItemDecisions(changedResults);
+        changed.forEach(patientActivityService::recordClaimStatus);
+        return changed.size();
+    }
+
+    /**
+     * One claim from Waseel's claim search. {@code status} is the payer's decision (pended while waiting),
+     * {@code totalBenefit} is the amount the payer approved and stays null until the payer decides.
+     */
+    private boolean applySearchResult(ClaimRequest claim, JsonNode result) {
+        ClaimStatus statusBefore = claim.getStatus();
+        BigDecimal amountBefore = claim.getApprovedAmount();
+        WaseelClaimStatus waseelStatusBefore = claim.getWaseelStatus();
+
+        applyPayerDecision(claim, result);
+
+        boolean statusChanged = statusBefore != claim.getStatus();
+        if (statusChanged) {
+            claimSettlementNumberService.applyAfterRefresh(claim, true);
+        }
+        return statusChanged
+                || !sameAmount(amountBefore, claim.getApprovedAmount())
+                || waseelStatusBefore != claim.getWaseelStatus();
+    }
+
+    /** Reads the payer decision and approved amount of one claim search result into the claim. */
+    private void applyPayerDecision(ClaimRequest claim, JsonNode result) {
+        String reportedStatus = text(result.get("status"));
+        WaseelClaimStatus waseelStatus = WaseelClaimStatus.fromWaseel(reportedStatus);
+        if (waseelStatus == WaseelClaimStatus.UNKNOWN) {
+            log.info("[CLAIM_SYNC] Unmapped Waseel claim status={} claimId={}", reportedStatus, claim.getId());
+        }
+        if (waseelStatus != null) {
+            claim.setWaseelStatus(waseelStatus);
+        }
+        ClaimStatus decision = waseelStatus == null ? null : waseelStatus.claimStatus();
+        if (decision == ClaimStatus.ACCEPTED) {
+            claim.setStatus(ClaimStatus.ACCEPTED);
+            claim.setOutcome("ACCEPTED");
+        } else if (decision == ClaimStatus.REJECTED) {
+            claim.setStatus(ClaimStatus.REJECTED);
+            claim.setOutcome("NOT_ACCEPTED");
+            claim.setMessage(firstNonBlank(text(result.get("disposition")), "The payer rejected this claim."));
+        } else if (waseelStatus == WaseelClaimStatus.INVALID) {
+            claim.setMessage(firstNonBlank(text(result.get("disposition")), "Waseel found this claim invalid."));
+        }
+
+        BigDecimal approved = decimal(result.get("totalBenefit"));
+        if (approved != null) {
+            claim.setApprovedAmount(approved.setScale(2, RoundingMode.HALF_UP));
+        }
+    }
+
+    /**
+     * Reads the payer decision of each claim item from the claim search results (itemList, matched by
+     * sequenceNo). The items of all the given claims are loaded in one query.
+     */
+    private void applyItemDecisions(Map<Long, JsonNode> resultsByClaimId) {
+        if (resultsByClaimId.isEmpty()) {
+            return;
+        }
+        List<ClaimItem> items = claimItemRepository.findByClaimRequestIdIn(resultsByClaimId.keySet());
+        for (ClaimItem item : items) {
+            JsonNode itemResult = itemResult(resultsByClaimId.get(item.getClaimRequestId()), item.getSequence());
+            if (itemResult != null) {
+                applyItemDecision(item, itemResult);
+            }
+        }
+        claimItemRepository.saveAll(items);
+    }
+
+    private JsonNode itemResult(JsonNode claimResult, Integer sequence) {
+        JsonNode itemList = claimResult == null ? null : claimResult.get("itemList");
+        if (sequence == null || itemList == null || !itemList.isArray()) {
+            return null;
+        }
+        for (JsonNode itemResult : itemList) {
+            if (itemResult.path("sequenceNo").asInt(-1) == sequence) {
+                return itemResult;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@code adjudications} stays null until the payer decides the item. The item's own
+     * {@code benefitAmount} / {@code benefitTax} are read when the adjudication does not carry them.
+     */
+    private void applyItemDecision(ClaimItem item, JsonNode result) {
+        JsonNode adjudications = result.get("adjudications");
+        boolean decided = adjudications != null && !adjudications.isNull();
+        BigDecimal approved = firstNonNull(
+                decided ? decimal(adjudications.get("benefit")) : null,
+                decimal(result.get("benefitAmount"))
+        );
+        BigDecimal approvedTax = firstNonNull(
+                decided ? decimal(adjudications.get("tax")) : null,
+                decimal(result.get("benefitTax"))
+        );
+
+        item.setWaseelStatus(WaseelClaimStatus.fromWaseel(text(result.get("status"))));
+        item.setApprovedAmount(approved == null ? null : approved.setScale(2, RoundingMode.HALF_UP));
+        item.setApprovedTax(approvedTax == null ? null : approvedTax.setScale(2, RoundingMode.HALF_UP));
+        item.setDecisionReason(decided ? decisionReason(adjudications.get("adjudicationReasonCode")) : null);
+    }
+
+    /** The payer's reasons as "code - description", one per line. */
+    private String decisionReason(JsonNode reasons) {
+        if (reasons == null || !reasons.isArray() || reasons.isEmpty()) {
+            return null;
+        }
+        List<String> lines = new ArrayList<>();
+        for (JsonNode reason : reasons) {
+            String line = String.join(" - ", Stream.of(text(reason.get("code")), text(reason.get("description")))
+                    .filter(Objects::nonNull)
+                    .toList());
+            if (!line.isEmpty()) {
+                lines.add(line);
+            }
+        }
+        String joined = String.join("\n", lines);
+        return joined.isEmpty() ? null : joined.substring(0, Math.min(joined.length(), DECISION_REASON_LIMIT));
+    }
+
+    /**
+     * The payer decision for one claim, from the same claim search the registry uses: one search of the
+     * claim's period (its encounter date) for the payer of its insurance. Null when Waseel did not return the claim.
+     */
+    private JsonNode searchPayerDecision(ClaimRequest claim) {
+        String key = provClaimNoKey(claim.getProvClaimNo());
+        if (key == null || claim.getSubmittedAt() == null) {
+            return null;
+        }
+        PatientEncounter encounter = patientEncounterRepository.findById(claim.getEncounterId()).orElse(null);
+        String payerNphiesId = payerNphiesId(claim, encounter);
+        if (payerNphiesId == null) {
+            log.info("[CLAIM_REFRESH] Claim search skipped claimId={} provClaimNo={} (no payer NPHIES id)",
+                    claim.getId(), claim.getProvClaimNo());
+            return null;
+        }
+
+        LocalDate from = ClaimTrackingSyncService
+                .claimDate(claim, encounter == null ? null : encounter.getEncounterDate())
+                .minusDays(ClaimTrackingSyncService.MARGIN_DAYS);
+        LocalDate to = from.plusDays(ClaimTrackingSyncService.MAX_SEARCH_DAYS - 1L);
+        try {
+            Map<String, JsonNode> results = indexByProvClaimNo(waseelClaimService.searchClaims(payerNphiesId, from, to));
+            JsonNode result = results.get(key);
+            if (result == null) {
+                log.info("[CLAIM_REFRESH] Claim not in Waseel search claimId={} provClaimNo={} from={} to={} returned={}",
+                        claim.getId(), claim.getProvClaimNo(), from, to, results.keySet());
+            }
+            return result;
+        } catch (RestClientException ex) {
+            log.warn("[CLAIM_REFRESH] Claim search failed claimId={} provClaimNo={}",
+                    claim.getId(), claim.getProvClaimNo(), ex);
+            return null;
+        }
+    }
+
+    /**
+     * The NPHIES id of the payer the claim was sent to. Older claims carry no insurance of their own,
+     * so the encounter's insurance is used, as the registry search does.
+     */
+    private String payerNphiesId(ClaimRequest claim, PatientEncounter encounter) {
+        Long patientInsuranceId = claim.getPatientInsuranceId() != null
+                ? claim.getPatientInsuranceId()
+                : encounter == null ? null : encounter.getPatientInsuranceId();
+        if (patientInsuranceId == null) {
+            return null;
+        }
+        return patientInsuranceRepository.findById(patientInsuranceId)
+                .map(PatientInsurance::getPayerNphiesId)
+                .filter(id -> !id.isBlank())
+                .map(String::trim)
+                .orElse(null);
+    }
+
+    private Map<String, JsonNode> indexByProvClaimNo(JsonNode searchResults) {
+        Map<String, JsonNode> indexed = new HashMap<>();
+        if (searchResults == null || !searchResults.isArray()) {
+            return indexed;
+        }
+        for (JsonNode result : searchResults) {
+            String key = provClaimNoKey(text(result.get("providerReferenceNo")));
+            if (key != null) {
+                indexed.put(key, result);
+            }
+        }
+        return indexed;
+    }
+
+    private String provClaimNoKey(String provClaimNo) {
+        return provClaimNo == null || provClaimNo.isBlank() ? null : provClaimNo.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private boolean sameAmount(BigDecimal first, BigDecimal second) {
+        return first == null ? second == null : second != null && first.compareTo(second) == 0;
     }
 
     /**
@@ -222,6 +483,29 @@ public class ClaimStatusRefreshService {
         if (statusBeforeSummary == ClaimStatus.ACCEPTED || statusBeforeSummary == ClaimStatus.REJECTED) {
             claim.setStatus(statusBeforeSummary);
             claim.setOutcome(statusBeforeSummary == ClaimStatus.ACCEPTED ? "ACCEPTED" : "NOT_ACCEPTED");
+        }
+    }
+
+    private static BigDecimal firstNonNull(BigDecimal first, BigDecimal second) {
+        return first != null ? first : second;
+    }
+
+    private BigDecimal decimal(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isNumber()) {
+            return node.decimalValue();
+        }
+        String value = text(node);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return new BigDecimal(value);
+        } catch (NumberFormatException ex) {
+            log.warn("[CLAIM_REFRESH] Ignored non-numeric amount={}", value);
+            return null;
         }
     }
 
@@ -357,18 +641,6 @@ public class ClaimStatusRefreshService {
                 || text(node.get("outcome")) != null;
     }
 
-    private JsonNode readTree(String body) {
-        if (body == null || body.isBlank()) {
-            return null;
-        }
-        try {
-            return objectMapper.readTree(body);
-        } catch (JsonProcessingException ex) {
-            log.warn("[CLAIM_REFRESH] Failed to read claim search JSON", ex);
-            return null;
-        }
-    }
-
     private int count(Integer value) {
         return value == null ? 0 : value;
     }
@@ -383,7 +655,9 @@ public class ClaimStatusRefreshService {
             claim.setMessage(summary.message());
         }
         try {
-            claim.setResponseJson(objectMapper.writeValueAsString(summary));
+            ObjectNode summaryNode = objectMapper.valueToTree(summary);
+            keepSearchResults(summaryNode, claim.getResponseJson());
+            claim.setResponseJson(objectMapper.writeValueAsString(summaryNode));
         } catch (JsonProcessingException ex) {
             log.warn("[CLAIM_REFRESH] Failed to serialize upload summary claimId={}", claim.getId(), ex);
         }
@@ -417,104 +691,6 @@ public class ClaimStatusRefreshService {
             return parsed == null ? List.of() : parsed;
         } catch (JsonProcessingException ex) {
             return List.of();
-        }
-    }
-
-    private List<ClaimValidationError> parseWaseelErrors(String responseBody) {
-        if (responseBody == null || responseBody.isBlank()) {
-            return List.of();
-        }
-
-        List<ClaimValidationError> errors = new ArrayList<>();
-        try {
-            JsonNode root = objectMapper.readTree(responseBody);
-            collectErrors(root, errors);
-
-            String status = text(root.get("status"));
-            String disposition = text(root.get("disposition"));
-            if (errors.isEmpty() && status != null && status.toLowerCase(Locale.ROOT).contains("notaccepted")) {
-                errors.add(new ClaimValidationError(
-                        "Claim Status",
-                        firstNonBlank(disposition, "Claim Is Not Saved Successfully."),
-                        "Errors & Warnings"
-                ));
-            }
-        } catch (JsonProcessingException ex) {
-            log.warn("[CLAIM_REFRESH] Failed to parse Waseel claim search response", ex);
-        }
-        return dedupeErrors(errors);
-    }
-
-    private void collectErrors(JsonNode node, List<ClaimValidationError> errors) {
-        if (node == null) {
-            return;
-        }
-
-        if (node.isArray()) {
-            node.forEach(child -> collectErrors(child, errors));
-            return;
-        }
-
-        if (node.isObject()) {
-            JsonNode nestedErrors = firstPresent(node, "errors", "errorList", "validationErrors", "claimErrors");
-            if (nestedErrors != null) {
-                if (nestedErrors.isArray()) {
-                    nestedErrors.forEach(item -> addErrorNode(item, errors));
-                } else {
-                    addErrorNode(nestedErrors, errors);
-                }
-            }
-
-            JsonNode warnings = firstPresent(node, "warnings", "warningList");
-            if (warnings != null && warnings.isArray()) {
-                warnings.forEach(item -> addErrorNode(item, errors));
-            }
-
-            node.fields().forEachRemaining(entry -> {
-                String field = entry.getKey().toLowerCase(Locale.ROOT);
-                if (field.contains("error") || field.contains("warning")) {
-                    collectErrors(entry.getValue(), errors);
-                }
-            });
-        }
-    }
-
-    private void addErrorNode(JsonNode node, List<ClaimValidationError> errors) {
-        if (node == null || node.isNull()) {
-            return;
-        }
-
-        if (node.isTextual()) {
-            errors.add(new ClaimValidationError("Waseel", node.asText(), "Errors & Warnings"));
-            return;
-        }
-
-        String code = firstNonBlank(
-                text(node.get("code")),
-                text(node.get("field")),
-                text(node.get("errorCode")),
-                text(node.get("name"))
-        );
-        String message = firstNonBlank(
-                text(node.get("message")),
-                text(node.get("description")),
-                text(node.get("detail")),
-                text(node.get("disposition")),
-                text(node.get("value"))
-        );
-        String section = firstNonBlank(
-                text(node.get("section")),
-                text(node.get("category")),
-                text(node.get("tab")),
-                "Errors & Warnings"
-        );
-
-        if (message != null) {
-            errors.add(new ClaimValidationError(
-                    code == null ? section : code,
-                    message,
-                    section
-            ));
         }
     }
 
@@ -561,7 +737,20 @@ public class ClaimStatusRefreshService {
         return deduped;
     }
 
-    private String mergeResponseJson(String existing, String searchBody) {
+    /** The upload summary replaces the stored response; the claim search results already stored stay with it. */
+    private void keepSearchResults(ObjectNode summaryNode, String existing) throws JsonProcessingException {
+        if (existing == null || existing.isBlank()) {
+            return;
+        }
+        JsonNode existingNode = objectMapper.readTree(existing);
+        for (String key : List.of(CLAIM_SEARCH_KEY, REGISTRY_SEARCH_KEY)) {
+            if (existingNode.has(key)) {
+                summaryNode.set(key, existingNode.get(key));
+            }
+        }
+    }
+
+    private String mergeResponseJson(String existing, String key, String searchBody) {
         if (searchBody == null || searchBody.isBlank()) {
             return existing;
         }
@@ -573,8 +762,8 @@ public class ClaimStatusRefreshService {
             JsonNode existingNode = objectMapper.readTree(existing);
             if (existingNode.isObject()) {
                 var merged = objectMapper.createObjectNode();
-                merged.setAll((com.fasterxml.jackson.databind.node.ObjectNode) existingNode);
-                merged.set("claimSearch", searchNode);
+                merged.setAll((ObjectNode) existingNode);
+                merged.set(key, searchNode);
                 return objectMapper.writeValueAsString(merged);
             }
             return objectMapper.writeValueAsString(searchNode);

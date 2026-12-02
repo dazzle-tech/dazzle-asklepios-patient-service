@@ -19,6 +19,7 @@ import com.dazzle.asklepios.domain.enumeration.FinancialDocumentStatus;
 import com.dazzle.asklepios.domain.enumeration.FinancialDocumentSubtype;
 import com.dazzle.asklepios.domain.enumeration.FinancialDocumentType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PendingClaimHistory;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimSubType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 import com.dazzle.asklepios.integration.waseel.dto.approval.WaseelApprovalItem;
@@ -44,6 +45,7 @@ import com.dazzle.asklepios.repository.PatientEncounterRepository;
 import com.dazzle.asklepios.repository.PatientInsuranceRepository;
 import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.repository.PatientServiceAndProductRepository;
+import com.dazzle.asklepios.service.ClaimSettlementMembershipService;
 import com.dazzle.asklepios.service.ClaimSettlementNumberService;
 import com.dazzle.asklepios.service.PatientActivityService;
 import com.dazzle.asklepios.service.helper.NphiesPayerHelper;
@@ -109,6 +111,7 @@ public class ClaimSubmissionService {
     private final ClaimPayloadValidationService claimPayloadValidationService;
     private final ClaimStatusRefreshService claimStatusRefreshService;
     private final ClaimSettlementNumberService claimSettlementNumberService;
+    private final ClaimSettlementMembershipService claimSettlementMembershipService;
     private final NphiesPayerHelper nphiesPayerHelper;
     private final PayorHelper payorHelper;
     private final ClaimSubmissionService self;
@@ -134,6 +137,7 @@ public class ClaimSubmissionService {
             ClaimPayloadValidationService claimPayloadValidationService,
             ClaimStatusRefreshService claimStatusRefreshService,
             ClaimSettlementNumberService claimSettlementNumberService,
+            ClaimSettlementMembershipService claimSettlementMembershipService,
             NphiesPayerHelper nphiesPayerHelper,
             PayorHelper payorHelper,
             @Lazy ClaimSubmissionService self,
@@ -158,6 +162,7 @@ public class ClaimSubmissionService {
         this.claimPayloadValidationService = claimPayloadValidationService;
         this.claimStatusRefreshService = claimStatusRefreshService;
         this.claimSettlementNumberService = claimSettlementNumberService;
+        this.claimSettlementMembershipService = claimSettlementMembershipService;
         this.nphiesPayerHelper = nphiesPayerHelper;
         this.payorHelper = payorHelper;
         this.self = self;
@@ -266,7 +271,7 @@ public class ClaimSubmissionService {
                     resolvedType
             );
             return claimRequestRepository
-                    .findFirstByFinancialDocumentIdOrderByIdDesc(invoice.getId())
+                    .findFirstByFinancialDocumentIdAndClaimTypeOrderByIdDesc(invoice.getId(), resolvedType)
                     .orElse(null);
         }
 
@@ -297,6 +302,7 @@ public class ClaimSubmissionService {
             claimRequest.setStatus(ClaimStatus.REJECTED);
             claimRequest.setOutcome("NOT_ACCEPTED");
             claimRequest.setMessage(buildValidationFailureMessage(validationErrors));
+            claimSettlementNumberService.applyOutcome(claimRequest);
             ClaimRequest rejected = claimRequestRepository.save(claimRequest);
             patientActivityService.recordClaimStatus(rejected);
             return rejected;
@@ -348,18 +354,7 @@ public class ClaimSubmissionService {
             Instant fromDate,
             Instant toDate
     ) {
-        return listPendingInsuranceInvoices(
-                payorId,
-                payerNphiesId,
-                fromDate,
-                toDate,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null
-        );
+        return listPendingInsuranceInvoices(payorId, payerNphiesId, fromDate, toDate, null, null, null, null, null, null);
     }
 
     @Transactional(readOnly = true)
@@ -375,7 +370,7 @@ public class ClaimSubmissionService {
             String medicalRecordNumber,
             String encounterNumber
     ) {
-        waseelClaimClassification.assertTypeAndSubType(claimType, claimSubType);
+        waseelClaimClassification.assertTypeAndOptionalSubType(claimType, claimSubType);
 
         Instant from = fromDate != null ? fromDate : Instant.EPOCH;
         Instant to = toDate != null ? toDate : Instant.parse("9999-12-31T00:00:00Z");
@@ -424,6 +419,8 @@ public class ClaimSubmissionService {
                 .stream()
                 .filter(invoice -> belongsToSelectedPayor(invoice, resolvedPayorId, nphiesIds, useNphiesFilter))
                 .toList();
+
+        invoices = excludeActivelyGrouped(invoices, claimType);
 
         return toPendingClaimInvoiceResponses(invoices, claimType, claimSubType);
     }
@@ -498,12 +495,14 @@ public class ClaimSubmissionService {
                 .distinct()
                 .toList();
 
+        claimSettlementMembershipService.assertNotInActiveSettlement(uniqueIds, claimType);
+
         Set<Long> payorIds = new LinkedHashSet<>();
         Set<String> nphiesKeys = new LinkedHashSet<>();
         Set<Long> blockedInvoiceIds = invoicesWithUnapprovedDiagnosticResults(uniqueIds, claimType);
 
         for (Long financialDocumentId : uniqueIds) {
-            FinancialDocument invoice = loadClaimableInsuranceInvoice(financialDocumentId);
+            FinancialDocument invoice = loadClaimableInsuranceInvoice(financialDocumentId, claimType);
 
             if (blockedInvoiceIds.contains(invoice.getId())) {
                 throw new BadRequestAlertException(
@@ -593,17 +592,21 @@ public class ClaimSubmissionService {
 
         List<ClaimRequest> returnable = new ArrayList<>();
         for (ClaimRequest claim : claimRequestRepository.findAllById(ids)) {
-            if (claim.getStatus() != null && ACTIVE_STATUSES.contains(claim.getStatus())) {
+            if (canReturnForResubmit(claim)) {
                 claim.setStatus(ClaimStatus.DRAFT);
                 claim.setSettlementNo(null);
                 claim.setMessage("Returned to the monthly claim batch for resubmit");
+                claimSettlementMembershipService.releaseClaim(
+                        claim,
+                        "Returned to the monthly claim batch for resubmit"
+                );
                 returnable.add(claim);
             }
         }
 
         if (returnable.isEmpty()) {
             throw new BadRequestAlertException(
-                    "Only submitting, submitted, or accepted claims can be returned for resubmit",
+                    "Only submitting, submitted, or accepted claims that are not settled can be returned for resubmit",
                     "claim",
                     "claim.notReturnable"
             );
@@ -613,7 +616,12 @@ public class ClaimSubmissionService {
         return new ClaimReturnForResubmitResponse(returnable.size(), ids.size() - returnable.size());
     }
 
-    private FinancialDocument loadClaimableInsuranceInvoice(Long financialDocumentId) {
+    /** Submitting, submitted or accepted claims whose account is not settled go back to the monthly batch. */
+    public static boolean canReturnForResubmit(ClaimRequest claim) {
+        return claim.getSettledAt() == null && claim.getStatus() != null && ACTIVE_STATUSES.contains(claim.getStatus());
+    }
+
+    private FinancialDocument loadClaimableInsuranceInvoice(Long financialDocumentId, WaseelClaimType claimType) {
         FinancialDocument invoice = financialDocumentRepository.findById(financialDocumentId)
                 .orElseThrow(() -> new BadRequestAlertException(
                         "Insurance invoice not found",
@@ -635,6 +643,15 @@ public class ClaimSubmissionService {
                     "Invoice " + invoice.getDocumentNumber() + " is not finalized for claim submission.",
                     "claim",
                     "invoice.notFinalized"
+            );
+        }
+
+        if (claimRequestRepository.existsByFinancialDocumentIdAndClaimTypeAndSettledAtIsNotNull(invoice.getId(), claimType)) {
+            throw new BadRequestAlertException(
+                    "Invoice " + invoice.getDocumentNumber() + " has a settled " + claimType.waseelCode()
+                            + " claim account and cannot be resubmitted under that claim type.",
+                    "claim",
+                    "invoice.settled"
             );
         }
 
@@ -801,27 +818,24 @@ public class ClaimSubmissionService {
 
         Set<Long> unapprovedOrderTestIds = unapprovedDiagnosticOrderTestIds(productsById.values());
         Set<Long> serviceProductIdsWithResult = serviceProductIdsWithClaimResult(productsById.values());
-        Map<Long, ClaimRequest> rejectedClaimsByInvoiceId =
-                latestRejectedClaims(invoiceIds, claimType);
+        Map<Long, ClaimRequest> latestClaims = latestClaimByInvoice(invoiceIds, claimType);
 
         List<PendingClaimInvoiceResponse> results = new ArrayList<>();
         for (FinancialDocument invoice : invoices) {
             PatientEncounter encounter = encountersById.get(invoice.getEncounterId());
             EncounterType encounterType = encounter == null ? null : encounter.getEncounterType();
-            if (!waseelClaimClassification.matchesEncounter(encounterType, claimType, claimSubType)) {
+            WaseelClaimSubType subType =
+                    waseelClaimClassification.matchingSubType(encounterType, claimType, claimSubType);
+            if (subType == null) {
                 continue;
             }
 
-            List<FinancialDocumentItem> matchingItems = itemsByInvoiceId
-                    .getOrDefault(invoice.getId(), List.of())
-                    .stream()
-                    .filter(item -> waseelClaimClassification.isClaimableForType(
-                            item.getPatientServiceProductId() == null
-                                    ? null
-                                    : productsById.get(item.getPatientServiceProductId()),
-                            claimType
-                    ))
-                    .toList();
+            List<FinancialDocumentItem> matchingItems = waseelClaimClassification.claimableItems(
+                    invoice.getId(),
+                    itemsByInvoiceId.getOrDefault(invoice.getId(), List.of()),
+                    productsById,
+                    claimType
+            );
 
             if (matchingItems.isEmpty()) {
                 continue;
@@ -838,7 +852,6 @@ public class ClaimSubmissionService {
                         .reduce(BigDecimal.ZERO, BigDecimal::add);
             }
 
-            ClaimRequest rejectedClaim = rejectedClaimsByInvoiceId.get(invoice.getId());
             results.add(new PendingClaimInvoiceResponse(
                     invoice.getId(),
                     invoice.getDocumentNumber(),
@@ -853,52 +866,18 @@ public class ClaimSubmissionService {
                     invoice.getCurrency() == null ? null : invoice.getCurrency().name(),
                     invoice.getCreatedDate(),
                     claimType,
-                    claimSubType,
+                    subType,
                     matchingItems.size(),
                     matchingNet.setScale(2, RoundingMode.HALF_UP),
                     !hasUnapprovedDiagnosticResult(
                             matchingItems, productsById, unapprovedOrderTestIds, serviceProductIdsWithResult),
-                    rejectedClaim != null,
-                    rejectionMessage(rejectedClaim)
+                    claimHistory(latestClaims.get(invoice.getId())),
+                    claimHistory(latestClaims.get(invoice.getId())).label(),
+                    claimHistoryMessage(latestClaims.get(invoice.getId()))
             ));
         }
 
         return results;
-    }
-
-    private Map<Long, ClaimRequest> latestRejectedClaims(
-            List<Long> invoiceIds,
-            WaseelClaimType claimType
-    ) {
-        if (invoiceIds == null || invoiceIds.isEmpty()) {
-            return Map.of();
-        }
-
-        Map<Long, ClaimRequest> latestByInvoiceId = new LinkedHashMap<>();
-        for (ClaimRequest claim : claimRequestRepository.findByFinancialDocumentIdInAndStatusOrderByIdDesc(
-                invoiceIds,
-                ClaimStatus.REJECTED
-        )) {
-            if (claim.getFinancialDocumentId() == null || !matchesClaimType(claim, claimType)) {
-                continue;
-            }
-            latestByInvoiceId.putIfAbsent(claim.getFinancialDocumentId(), claim);
-        }
-        return latestByInvoiceId;
-    }
-
-    private boolean matchesClaimType(ClaimRequest claim, WaseelClaimType claimType) {
-        if (claim.getClaimType() == claimType) {
-            return true;
-        }
-        return claimType == WaseelClaimType.PROFESSIONAL && claim.getClaimType() == null;
-    }
-
-    private String rejectionMessage(ClaimRequest claim) {
-        if (claim == null || claim.getMessage() == null || claim.getMessage().isBlank()) {
-            return null;
-        }
-        return claim.getMessage().trim();
     }
 
     private Set<Long> unapprovedDiagnosticOrderTestIds(Collection<PatientServiceAndProduct> products) {
@@ -1009,14 +988,12 @@ public class ClaimSubmissionService {
         Set<Long> serviceProductIdsWithResult = serviceProductIdsWithClaimResult(productsById.values());
         Set<Long> blocked = new HashSet<>();
         itemsByInvoiceId.forEach((invoiceId, items) -> {
-            List<FinancialDocumentItem> claimItems = items.stream()
-                    .filter(item -> waseelClaimClassification.isClaimableForType(
-                            item.getPatientServiceProductId() == null
-                                    ? null
-                                    : productsById.get(item.getPatientServiceProductId()),
-                            claimType
-                    ))
-                    .toList();
+            List<FinancialDocumentItem> claimItems = waseelClaimClassification.claimableItems(
+                    invoiceId,
+                    items,
+                    productsById,
+                    claimType
+            );
             if (hasUnapprovedDiagnosticResult(
                     claimItems, productsById, unapprovedOrderTestIds, serviceProductIdsWithResult)) {
                 blocked.add(invoiceId);
@@ -1098,7 +1075,7 @@ public class ClaimSubmissionService {
                 ? null
                 : String.join(",", claimModel.preAuthRefNo());
 
-           ClaimRequest claimRequest = ClaimRequest.builder
+        ClaimRequest claimRequest = ClaimRequest.builder
 
 
 
@@ -1131,7 +1108,7 @@ public class ClaimSubmissionService {
 
 
 
-                           ()
+                        ()
                 .patientId(invoice.getPatientId())
                 .encounterId(invoice.getEncounterId())
                 .financialDocumentId(invoice.getId())
@@ -1150,6 +1127,7 @@ public class ClaimSubmissionService {
                 .build();
 
         claimRequest = claimRequestRepository.save(claimRequest);
+        claimSettlementMembershipService.bindNewClaim(claimRequest);
 
         List<ClaimItem> items = new ArrayList<>();
         List<WaseelApprovalItem> waseelItems = claimModel.items() == null
@@ -1218,6 +1196,7 @@ public class ClaimSubmissionService {
         claimRequest.setRequestJson(requestJson);
         claimRequest.setMessage(details);
         log.error("[CLAIM_SUBMIT] Claim upload failed claimId={} details={}", claimRequest.getId(), details);
+        claimSettlementNumberService.applyOutcome(claimRequest);
         ClaimRequest failed = claimRequestRepository.save(claimRequest);
         patientActivityService.recordClaimStatus(failed);
         return failed;
@@ -1302,5 +1281,52 @@ public class ClaimSubmissionService {
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Failed to serialize claim payload", ex);
         }
+    }
+
+    /** Drops invoices already held by an active statement of this claim type; other claim types still list them. */
+    private List<FinancialDocument> excludeActivelyGrouped(List<FinancialDocument> invoices, WaseelClaimType claimType) {
+        if (invoices == null || invoices.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> grouped = claimSettlementMembershipService.activeDocumentIds(
+                invoices.stream().map(FinancialDocument::getId).filter(Objects::nonNull).toList(),
+                claimType
+        );
+        if (grouped.isEmpty()) {
+            return invoices;
+        }
+        return invoices.stream()
+                .filter(invoice -> invoice.getId() == null || !grouped.contains(invoice.getId()))
+                .toList();
+    }
+
+    private Map<Long, ClaimRequest> latestClaimByInvoice(List<Long> invoiceIds, WaseelClaimType claimType) {
+        Map<Long, ClaimRequest> latest = new LinkedHashMap<>();
+        if (invoiceIds == null || invoiceIds.isEmpty()) {
+            return latest;
+        }
+        for (ClaimRequest claim : claimRequestRepository.findByFinancialDocumentIdIn(invoiceIds)) {
+            if (claim.getFinancialDocumentId() == null || claim.getId() == null || claim.getClaimType() != claimType) {
+                continue;
+            }
+            ClaimRequest current = latest.get(claim.getFinancialDocumentId());
+            if (current == null || claim.getId() > current.getId()) {
+                latest.put(claim.getFinancialDocumentId(), claim);
+            }
+        }
+        return latest;
+    }
+
+    private PendingClaimHistory claimHistory(ClaimRequest claim) {
+        return claim == null
+                ? PendingClaimHistory.NEW
+                : PendingClaimHistory.of(claim.getStatus(), claim.getSubmittedAt() != null);
+    }
+
+    private String claimHistoryMessage(ClaimRequest claim) {
+        if (claimHistory(claim) == PendingClaimHistory.NEW || claim.getMessage() == null || claim.getMessage().isBlank()) {
+            return null;
+        }
+        return claim.getMessage().trim();
     }
 }
