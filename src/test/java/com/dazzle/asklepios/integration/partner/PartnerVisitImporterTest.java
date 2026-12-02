@@ -280,9 +280,9 @@ class PartnerVisitImporterTest {
 
         List<com.dazzle.asklepios.domain.PatientAllergies> allergies = of(com.dazzle.asklepios.domain.PatientAllergies.class);
         assertThat(allergies).extracting(com.dazzle.asklepios.domain.PatientAllergies::getAllergenName)
-                .containsExactly("Penicillin", "Peanuts");
-        assertThat(allergies.get(0).getAllergenType()).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.MEDICATION);
-        assertThat(allergies.get(1).getAllergenType()).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.FOOD);
+                .containsExactly("Penicillin (Drug)", "Peanuts (Food)");
+        assertThat(allergies).extracting(com.dazzle.asklepios.domain.PatientAllergies::getAllergenType)
+                .containsOnly(com.dazzle.asklepios.domain.enumeration.AllergenTypes.OTHER);   // shown by name on Ask's screens
         assertThat(allergies.get(0).getAllergenId()).isNull();
         assertThat(allergies.get(0).getNote()).isEqualTo("rash");
 
@@ -312,7 +312,7 @@ class PartnerVisitImporterTest {
         assertThat(PartnerVisitImporter.marker("L")).isEqualTo(com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker.LOWER_LIMIT);
         assertThat(PartnerVisitImporter.marker("Critical High")).isEqualTo(com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker.CRITICAL_UPPER);
         assertThat(PartnerVisitImporter.marker("")).isNull();
-        assertThat(PartnerVisitImporter.allergenType("Environment")).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.ENVIRONMENTAL_FACTOR);
-        assertThat(PartnerVisitImporter.allergenType("Something")).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.OTHER);
+        assertThat(PartnerVisitImporter.allergenName("Latex", null)).isEqualTo("Latex");
+        assertThat(PartnerVisitImporter.allergenName("Latex", "Material")).isEqualTo("Latex (Material)");
     }
 }

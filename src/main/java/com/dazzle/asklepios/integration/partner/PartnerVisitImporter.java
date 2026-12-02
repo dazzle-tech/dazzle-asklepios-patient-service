@@ -305,8 +305,9 @@ public class PartnerVisitImporter {
     }
 
     /**
-     * Allergies as named by the partner (no Ask allergen id): type + name. Received again: updated in order, those
-     * no longer sent are cancelled (their log keeps them, so they are never deleted).
+     * Allergies as named by the partner (no Ask allergen id). Saved as type OTHER with the partner's type in the
+     * name ("Penicillin (Drug)"): Ask's screens show a typed name only for OTHER. Received again: updated in order,
+     * those no longer sent are cancelled (their log keeps them, so they are never deleted).
      */
     private void allergies(JsonNode list, Long patientId, Long encounterId) {
         List<PatientAllergies> existing = new ArrayList<>(em.createQuery(
@@ -323,8 +324,8 @@ public class PartnerVisitImporter {
             PatientAllergies row = reused < existing.size() ? existing.get(reused++) : new PatientAllergies();
             row.setPatientId(patientId);
             row.setEncounterId(encounterId);
-            row.setAllergenType(allergenType(text(a, "ALLERGY_TYPE")));
-            row.setAllergenName(cut(name, 255));
+            row.setAllergenType(AllergenTypes.OTHER);
+            row.setAllergenName(cut(allergenName(name, text(a, "ALLERGY_TYPE")), 255));
             row.setNote(clean(text(a, "NOTE")));
             row.setStatus(PatientAllergyStatus.ACTIVE);
             row.setByPatient(false);
@@ -342,16 +343,9 @@ public class PartnerVisitImporter {
         }
     }
 
-    static AllergenTypes allergenType(String partnerType) {
-        String t = partnerType == null ? "" : partnerType.toLowerCase(Locale.ROOT);
-        if (t.contains("drug") || t.contains("medic")) return AllergenTypes.MEDICATION;
-        if (t.contains("food")) return AllergenTypes.FOOD;
-        if (t.contains("environment")) return AllergenTypes.ENVIRONMENTAL_FACTOR;
-        if (t.contains("insect")) return AllergenTypes.INSECT_STING;
-        if (t.contains("animal")) return AllergenTypes.ANIMAL;
-        if (t.contains("material")) return AllergenTypes.MATERIAL;
-        if (t.contains("chemical")) return AllergenTypes.CHEMICALS;
-        return AllergenTypes.OTHER;
+    /** "Penicillin (Drug)": the partner's allergy type kept in the name. */
+    static String allergenName(String name, String partnerType) {
+        return partnerType == null ? name : name + " (" + partnerType + ")";
     }
 
     /**
