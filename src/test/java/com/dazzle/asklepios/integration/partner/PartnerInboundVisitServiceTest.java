@@ -26,8 +26,10 @@ class PartnerInboundVisitServiceTest {
     private final PatientRepository patients = mock(PatientRepository.class);
     private final PatientPartnerLinkRepository links = mock(PatientPartnerLinkRepository.class);
     private final Map<String, PartnerInboundVisit> rows = new HashMap<>();
+    private final PartnerVisitImporter importer = mock(PartnerVisitImporter.class);
+    private final PartnerProperties properties = new PartnerProperties();
     private final PartnerInboundVisitService service =
-            new PartnerInboundVisitService(visits, patients, links, new ObjectMapper());
+            new PartnerInboundVisitService(visits, patients, links, new ObjectMapper(), importer, properties);
 
     @BeforeEach
     void setUp() {
@@ -140,5 +142,43 @@ class PartnerInboundVisitServiceTest {
 
         assertThat(a.status()).isEqualTo(200);
         assertThat(rows.get("E5").getPatientId()).isEqualTo(1251L);
+    }
+
+    @Test
+    void becomesAnAskVisitWhenSwitchedOn() throws Exception {
+        properties.setInboundCreateVisits(true);
+        when(importer.importVisit(org.mockito.ArgumentMatchers.eq("E90001"), org.mockito.ArgumentMatchers.eq(1251L), anyString()))
+                .thenReturn(new PartnerVisitImporter.Imported(55L, "E00255", java.util.List.of("vital_signs[1]: no blood pressure or temperature")));
+
+        PartnerInboundVisitService.Answer a = service.receive(sampleFile(), null, null, "1251");
+
+        assertThat(a.body()).containsEntry("askEncounterId", 55L).containsEntry("askEncounterNumber", "E00255");
+        PartnerInboundVisit row = rows.get("E90001");
+        assertThat(row.getStatus()).isEqualTo(PartnerInboundVisit.PROCESSED);
+        assertThat(row.getEncounterId()).isEqualTo(55L);
+        assertThat(row.getError()).contains("no blood pressure");
+    }
+
+    @Test
+    void aVisitThatCannotBeMadeIsStillKeptAsFailed() throws Exception {
+        properties.setInboundCreateVisits(true);
+        when(importer.importVisit(anyString(), any(), anyString())).thenThrow(new IllegalStateException("department 'X' is not mapped"));
+
+        PartnerInboundVisitService.Answer a = service.receive(sampleFile(), null, null, "1251");
+
+        assertThat(a.status()).isEqualTo(200);
+        assertThat((String) a.body().get("message")).contains("not added as an Ask visit");
+        assertThat(rows.get("E90001").getStatus()).isEqualTo(PartnerInboundVisit.FAILED);
+        assertThat(rows.get("E90001").getError()).contains("not mapped");
+    }
+
+    @Test
+    void anUnknownPatientIsNotTurnedIntoAVisit() throws Exception {
+        properties.setInboundCreateVisits(true);
+
+        service.receive(sampleFile());
+
+        org.mockito.Mockito.verifyNoInteractions(importer);
+        assertThat(rows.get("E90001").getStatus()).isEqualTo(PartnerInboundVisit.RECEIVED);
     }
 }

@@ -47,13 +47,18 @@ public class PartnerInboundVisitService {
     private final PatientRepository patients;
     private final PatientPartnerLinkRepository links;
     private final ObjectMapper objectMapper;
+    private final PartnerVisitImporter importer;
+    private final PartnerProperties properties;
 
     public PartnerInboundVisitService(PartnerInboundVisitRepository visits, PatientRepository patients,
-                                      PatientPartnerLinkRepository links, ObjectMapper objectMapper) {
+                                      PatientPartnerLinkRepository links, ObjectMapper objectMapper,
+                                      PartnerVisitImporter importer, PartnerProperties properties) {
         this.visits = visits;
         this.patients = patients;
         this.links = links;
         this.objectMapper = objectMapper;
+        this.importer = importer;
+        this.properties = properties;
     }
 
     /** The answer to send back: HTTP status and body. */
@@ -114,7 +119,37 @@ public class PartnerInboundVisitService {
         }
         LOG.info("[PARTNER-IN] visit encounterId={} received (version {}) for patientId={} (sent as {})",
                 encounterId, saved.getVersion(), askPatientId, patientId);
-        return ok(saved, askPatientId == null ? "Received; patient not found in Ask." : "Received.");
+        if (askPatientId == null) {
+            return ok(saved, "Received; patient not found in Ask.", null);
+        }
+        if (!properties.isInboundCreateVisits()) {
+            return ok(saved, "Received.", null);
+        }
+        PartnerVisitImporter.Imported imported = makeAskVisit(saved);
+        return ok(saved, imported == null ? "Received; not added as an Ask visit: " + saved.getError() : "Received.", imported);
+    }
+
+    /** The Ask visit of a received visit; the row keeps the outcome (PROCESSED + visit, or FAILED + why). */
+    private PartnerVisitImporter.Imported makeAskVisit(PartnerInboundVisit row) {
+        PartnerVisitImporter.Imported imported = null;
+        try {
+            imported = importer.importVisit(row.getPartnerEncounterId(), row.getPatientId(), row.getPayload());
+            row.setStatus(PartnerInboundVisit.PROCESSED);
+            row.setEncounterId(imported.encounterId());
+            row.setError(imported.skipped().isEmpty() ? null : cut("not taken: " + String.join("; ", imported.skipped())));
+        } catch (Exception e) {
+            LOG.warn("[PARTNER-IN] visit encounterId={} not added as an Ask visit: {}", row.getPartnerEncounterId(),
+                    e.getMessage());
+            row.setStatus(PartnerInboundVisit.FAILED);
+            row.setError(cut(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+        row.setProcessedAt(Instant.now());
+        visits.saveAndFlush(row);
+        return imported;
+    }
+
+    private static String cut(String s) {
+        return s == null || s.length() <= 500 ? s : s.substring(0, 500);
     }
 
     private PartnerInboundVisit keep(String encounterId, String patientId, Long askPatientId, String payload) {
@@ -155,7 +190,7 @@ public class PartnerInboundVisitService {
         }
     }
 
-    private static Answer ok(PartnerInboundVisit visit, String message) {
+    private static Answer ok(PartnerInboundVisit visit, String message, PartnerVisitImporter.Imported imported) {
         Map<String, Object> b = new LinkedHashMap<>();
         b.put("success", true);
         b.put("resultCode", 0);
@@ -163,6 +198,11 @@ public class PartnerInboundVisitService {
         b.put("patientId", visit.getPatientId());
         b.put("version", visit.getVersion());
         b.put("message", message);
+        if (imported != null) {
+            b.put("askEncounterId", imported.encounterId());
+            b.put("askEncounterNumber", imported.encounterNumber());
+            b.put("notTaken", imported.skipped());
+        }
         return new Answer(200, b);
     }
 

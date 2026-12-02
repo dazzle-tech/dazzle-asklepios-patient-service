@@ -287,3 +287,9 @@ application:
       # Key the partner sends in X-Api-Key to POST /api/patient/integration/partner/visits.
       # Empty = that endpoint rejects every request. Set PARTNER_INBOUND_API_KEY on the server.
       inbound-api-key: ${PARTNER_INBOUND_API_KEY:}
+      # true = a visit received from the partner also becomes a closed Ask visit with a past appointment
+      inbound-create-visits: ${PARTNER_INBOUND_CREATE_VISITS:false}
+      inbound-default-department-id: ${PARTNER_INBOUND_DEFAULT_DEPARTMENT_ID:}   # department when the partner's is not known
+      inbound-time-zone: ${PARTNER_INBOUND_TIME_ZONE:Asia/Riyadh}   # the partner's dates come without a zone
+      # partner department name (lower case) -> Ask department id, per environment (see application-stage.yml);
+      # a name equal to an Ask department name needs no entry

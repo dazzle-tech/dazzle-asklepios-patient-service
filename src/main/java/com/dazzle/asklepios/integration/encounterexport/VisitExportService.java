@@ -105,6 +105,9 @@ public class VisitExportService {
     /** Builds the JSON now (the user's request), keeps it and queues it for every channel that is on. */
     void record(Long encounterId) {
         try {
+            if (fromPartner(encounterId)) {
+                return;   // the partner's own visit: never sent back to it
+            }
             String payload = null;
             Long patientId = null;
             try {
@@ -150,6 +153,13 @@ public class VisitExportService {
         } catch (Exception e) {
             LOG.warn("[VISIT-EXPORT] encounterId={} could not be kept: {}", encounterId, e.getMessage());
         }
+    }
+
+    /** A visit received from the partner (source = PARTNER). */
+    private boolean fromPartner(Long encounterId) {
+        String source = newTransaction.execute(s -> encounters.findById(encounterId)
+                .map(com.dazzle.asklepios.domain.PatientEncounter::getSource).orElse(null));
+        return com.dazzle.asklepios.integration.partner.PartnerVisitImporter.SOURCE.equals(source);
     }
 
     private static void reset(PatientEncounterDelivery d) {

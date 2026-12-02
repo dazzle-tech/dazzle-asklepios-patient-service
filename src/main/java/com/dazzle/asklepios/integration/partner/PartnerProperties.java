@@ -55,6 +55,27 @@ public class PartnerProperties {
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
 
+    /** true = a visit received from the partner also becomes a closed Ask visit (with a past appointment). */
+    private boolean inboundCreateVisits = false;
+
+    /** Partner department name (lower case) -> Ask department id, for visits received from the partner. */
+    private java.util.Map<String, Long> inboundDepartments = new java.util.HashMap<>();
+
+    /** Ask department for a received visit whose department is not mapped and not found by name. */
+    private Long inboundDefaultDepartmentId;
+
+    /** Time zone of the partner's dates (they come without one). */
+    private String inboundTimeZone = "Asia/Riyadh";
+
+    public boolean isInboundCreateVisits() { return inboundCreateVisits; }
+    public void setInboundCreateVisits(boolean inboundCreateVisits) { this.inboundCreateVisits = inboundCreateVisits; }
+    public java.util.Map<String, Long> getInboundDepartments() { return inboundDepartments; }
+    public void setInboundDepartments(java.util.Map<String, Long> inboundDepartments) { this.inboundDepartments = inboundDepartments; }
+    public Long getInboundDefaultDepartmentId() { return inboundDefaultDepartmentId; }
+    public void setInboundDefaultDepartmentId(Long inboundDefaultDepartmentId) { this.inboundDefaultDepartmentId = inboundDefaultDepartmentId; }
+    public String getInboundTimeZone() { return inboundTimeZone; }
+    public void setInboundTimeZone(String inboundTimeZone) { this.inboundTimeZone = inboundTimeZone; }
+
     /** true = keep the JSON of every closed visit (patient_encounter_export), for the pull API and the channels. */
     private boolean visitRecord = false;
 
