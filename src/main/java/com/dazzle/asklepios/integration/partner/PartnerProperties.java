@@ -55,15 +55,22 @@ public class PartnerProperties {
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
 
+    /** true = keep the JSON of every closed visit (patient_encounter_export), for the pull API and the channels. */
+    private boolean visitRecord = false;
+
     /** Main folder on the shared server; each closed visit goes to <folder>/<askId>/<askId>#<partnerId>#<visit>.json. Empty = off. */
     private String visitFolder;
 
-    /** How often visits still waiting for their file are tried again. */
+    /** How often visits not yet delivered to a channel are tried again. */
     private long visitRetryMs = 300000;
 
+    public boolean isVisitRecord() { return visitRecord; }
+    public void setVisitRecord(boolean visitRecord) { this.visitRecord = visitRecord; }
     public String getVisitFolder() { return visitFolder; }
     public void setVisitFolder(String visitFolder) { this.visitFolder = visitFolder; }
-    public boolean isVisitExportOn() { return visitFolder != null && !visitFolder.isBlank(); }
+    public boolean isVisitFolderOn() { return visitFolder != null && !visitFolder.isBlank(); }
+    /** Visits are kept when asked for, and always when a channel needs them. */
+    public boolean isVisitRecordOn() { return visitRecord || isVisitFolderOn(); }
     public long getVisitRetryMs() { return visitRetryMs; }
     public void setVisitRetryMs(long visitRetryMs) { this.visitRetryMs = visitRetryMs; }
     public Long getDefaultFacilityId() { return defaultFacilityId; }

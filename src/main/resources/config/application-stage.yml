@@ -68,6 +68,11 @@ nahdi:
 application:
   asklepios-application-url: http://asklepios.nereuscloud.de//#
 
+  # Demo: keep the JSON of every closed visit, so the partner can pull it (/api/patient/partner/visits)
+  integration:
+    partner:
+      visit-record: ${PARTNER_VISIT_RECORD:true}
+
   # Demo: no Nami point-of-sale terminals (127.0.0.1:9 goes nowhere; an empty url breaks the clients)
   pos:
     nami:

@@ -7,15 +7,15 @@ import org.springframework.stereotype.Component;
 
 /**
  * Notices when a visit is closed - completed, discharged, or closed again after an amendment - so its JSON
- * can be written to the patient's folder. Kept out of the encounter services on purpose: they stay unchanged.
+ * can be kept and delivered. Kept out of the encounter services on purpose: they stay unchanged.
  */
 @Aspect
 @Component
 public class EncounterClosedAspect {
 
-    private final EncounterExportWriter writer;
+    private final VisitExportService writer;
 
-    public EncounterClosedAspect(EncounterExportWriter writer) {
+    public EncounterClosedAspect(VisitExportService writer) {
         this.writer = writer;
     }
 
