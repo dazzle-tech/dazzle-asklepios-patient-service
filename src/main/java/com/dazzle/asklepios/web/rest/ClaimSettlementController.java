@@ -121,7 +121,7 @@ public class ClaimSettlementController {
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateFrom,
             @RequestParam(value = "encounterDateTo", required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateTo,
-            @RequestParam WaseelClaimType claimType,
+            @RequestParam(value = "claimType", required = false) WaseelClaimType claimType,
             @RequestParam(value = "claimSubType", required = false) WaseelClaimSubType claimSubType,
             @RequestParam(value = "medicalRecordNumber", required = false) String medicalRecordNumber,
             @RequestParam(value = "encounterNumber", required = false) String encounterNumber,

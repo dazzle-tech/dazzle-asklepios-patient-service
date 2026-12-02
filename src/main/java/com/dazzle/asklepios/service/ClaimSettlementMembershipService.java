@@ -26,6 +26,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -237,14 +238,14 @@ public class ClaimSettlementMembershipService {
         }
     }
 
+    /** Active statement lines with no claim yet, each with the claim type it is submitted under. */
     @Transactional(readOnly = true)
-    public List<Long> unlinkedActiveDocumentIds(Long settlementId) {
+    public List<ClaimSettlementInvoice> unlinkedActiveLines(Long settlementId) {
         if (!tablesReady() || settlementId == null) {
             return List.of();
         }
         return claimSettlementInvoiceRepository.findBySettlementId(settlementId).stream()
                 .filter(line -> line.getMembershipStatus() == ACTIVE && line.getClaimRequestId() == null)
-                .map(ClaimSettlementInvoice::getFinancialDocumentId)
                 .toList();
     }
 
@@ -278,16 +279,23 @@ public class ClaimSettlementMembershipService {
         Map<Long, FinancialDocument> documents = documentsById(activeLines);
         Map<Long, ClaimRequest> claims = claimsById(activeLines);
 
+        // A statement of all claim types has one line per invoice and claim type: each invoice counts once
+        Set<Long> activeDocumentIds = activeLines.stream()
+                .map(ClaimSettlementInvoice::getFinancialDocumentId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+
         BigDecimal invoiceTotal = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         BigDecimal claimTotal = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         int linkedActiveCount = 0;
 
-        for (ClaimSettlementInvoice line : activeLines) {
-            FinancialDocument document = documents.get(line.getFinancialDocumentId());
+        for (Long documentId : activeDocumentIds) {
+            FinancialDocument document = documents.get(documentId);
             if (document != null) {
                 invoiceTotal = invoiceTotal.add(money(document.getTotalAmount()));
             }
+        }
 
+        for (ClaimSettlementInvoice line : activeLines) {
             if (line.getClaimRequestId() == null) {
                 continue;
             }
@@ -299,7 +307,7 @@ public class ClaimSettlementMembershipService {
             claimTotal = claimTotal.add(money(claim.getTotalNet()));
         }
 
-        settlement.setInvoiceCount(activeLines.size());
+        settlement.setInvoiceCount(activeDocumentIds.size());
         settlement.setTotalInvoiceAmount(invoiceTotal);
         settlement.setTotalClaimAmount(claimTotal);
         settlement.setStatus(ClaimSettlementRules.summarize(
