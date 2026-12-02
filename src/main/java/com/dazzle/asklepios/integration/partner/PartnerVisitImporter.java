@@ -164,8 +164,8 @@ public class PartnerVisitImporter {
             withdrawHl7Event(encounterId);
         }
 
-        // received again: its records are replaced
-        em.createQuery("delete from VitalSigns v where v.encounterId = :id").setParameter("id", encounterId).executeUpdate();
+        // received again: vital signs are updated in place (their audit log keeps them, so they are never deleted);
+        // diagnoses are replaced
         em.createQuery("delete from PatientDiagnosis d where d.encounterId = :id").setParameter("id", encounterId).executeUpdate();
         vitals(visit.path("vital_signs"), patient, encounterId, skipped);
         diagnoses(visit.path("diagnoses"), patient, encounterId, skipped);
@@ -198,6 +198,12 @@ public class PartnerVisitImporter {
     // ---- parts of the visit ------------------------------------------------------------------------
 
     private void vitals(JsonNode list, Patient patient, Long encounterId, List<String> skipped) {
+        // the visit's current readings, reused in order; those left over are switched off, not deleted
+        List<VitalSigns> existing = new ArrayList<>(em.createQuery(
+                        "select v from VitalSigns v where v.encounterId = :id and v.isActive = true order by v.id",
+                        VitalSigns.class)
+                .setParameter("id", encounterId).getResultList());
+        int reused = 0;
         int i = 0;
         for (JsonNode v : iterable(list)) {
             i++;
@@ -209,7 +215,7 @@ public class PartnerVisitImporter {
                 skipped.add("vital_signs[" + i + "]: no blood pressure or temperature");
                 continue;
             }
-            VitalSigns row = new VitalSigns();
+            VitalSigns row = reused < existing.size() ? existing.get(reused++) : new VitalSigns();
             row.setPatient(patient);
             row.setEncounterId(encounterId);
             row.setBloodPressureSystolic(systolic);
@@ -224,7 +230,12 @@ public class PartnerVisitImporter {
             row.setIsActive(true);
             row.setNotes(clean("From the partner hospital" + suffix(" at ", text(v, "READ_DATE"))
                     + suffix(", by ", text(v, "RECORDED_BY"))));
-            em.persist(row);
+            if (row.getId() == null) {
+                em.persist(row);
+            }
+        }
+        for (VitalSigns left : existing.subList(reused, existing.size())) {
+            left.setIsActive(false);   // no longer in the partner's visit
         }
     }
 

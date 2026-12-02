@@ -43,6 +43,7 @@ class PartnerVisitImporterTest {
     private final PartnerVisitImporter importer = new PartnerVisitImporter(em, properties, new ObjectMapper());
     private final List<Object> persisted = new ArrayList<>();
     private PatientEncounter existing;
+    private List<VitalSigns> existingVitals = List.of();
     /** ICD codes Ask has, with their ids. */
     private final Map<String, Long> icd = Map.of("J02.9", 4166L, "G90.5", 777L);
 
@@ -69,6 +70,11 @@ class PartnerVisitImporterTest {
         when(em.createQuery(anyString(), eq(PatientEncounter.class))).thenReturn(byPartnerId);
         when(byPartnerId.setParameter(anyString(), any())).thenReturn(byPartnerId);
         when(byPartnerId.getResultStream()).thenAnswer(i -> Stream.ofNullable(existing));
+
+        TypedQuery<VitalSigns> activeVitals = mock(TypedQuery.class);
+        when(em.createQuery(anyString(), eq(VitalSigns.class))).thenReturn(activeVitals);
+        when(activeVitals.setParameter(anyString(), any())).thenReturn(activeVitals);
+        when(activeVitals.getResultList()).thenAnswer(i -> existingVitals);
 
         Query delete = mock(Query.class);
         when(em.createQuery(anyString())).thenReturn(delete);
@@ -184,6 +190,33 @@ class PartnerVisitImporterTest {
         assertThat(persisted).isEmpty();   // nothing new: the visit and its appointment are updated
         assertThat(existing.getStatus()).isEqualTo(TreatmentStatus.COMPLETED);
         assertThat(a.getStatus()).isEqualTo(AppointmentStatus.COMPLETED);
+    }
+
+    @Test
+    void receivedAgainUpdatesVitalSignsInPlaceAndNeverDeletesThem() throws Exception {
+        Appointment a = new Appointment();
+        a.setId(7L);
+        existing = new PatientEncounter();
+        existing.setId(9L);
+        existing.setAppointment(a);
+        VitalSigns first = new VitalSigns();
+        first.setId(10L);
+        first.setIsActive(true);
+        VitalSigns second = new VitalSigns();
+        second.setId(11L);
+        second.setIsActive(true);
+        existingVitals = List.of(first, second);
+
+        importer.importVisit("E08731", 1251L, visit("Outpatient", "GENERAL CLINIC", "null",
+                "{\"TEMPERATURE\": \"38.2\", \"BP_SYSTOLIC\": 118, \"BP_DIASTOLIC\": 76, \"PULSE\": 92}", ""));
+
+        assertThat(of(VitalSigns.class)).isEmpty();   // nothing new: the first reading is updated
+        assertThat(first.getBloodPressureSystolic()).isEqualTo(118);
+        assertThat(first.getTemperature()).isEqualByComparingTo(new BigDecimal("38.2"));
+        assertThat(first.getIsActive()).isTrue();
+        assertThat(second.getIsActive()).isFalse();   // no longer sent: switched off, not deleted
+        org.mockito.Mockito.verify(em, org.mockito.Mockito.never())
+                .createQuery(org.mockito.ArgumentMatchers.contains("delete from VitalSigns"));
     }
 
     @Test
