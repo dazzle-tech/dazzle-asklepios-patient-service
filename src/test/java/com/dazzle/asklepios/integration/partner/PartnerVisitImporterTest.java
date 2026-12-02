@@ -99,6 +99,13 @@ class PartnerVisitImporterTest {
             });
             if (sql.contains("from icd_diagnosis")) {
                 when(q.getResultList()).thenAnswer(r -> icd.containsKey(param[0]) ? List.of(icd.get(param[0])) : List.of());
+            } else if (sql.contains("from active_ingredients")) {
+                when(q.getResultList()).thenAnswer(r -> "amlodipine".equals(param[0]) ? List.of(5012L) : List.of());
+            } else if (sql.contains("from brand_medication")) {
+                when(q.getResultList()).thenAnswer(r -> "panadol 500mg tab".equals(param[0])
+                        ? List.of((Object) new Object[] {1L, 5199L}) : List.of());
+            } else if (sql.contains("from ap_lov_values")) {
+                when(q.getResultList()).thenReturn(List.of("3117947628386395"));
             } else if (sql.contains("to_regclass")) {
                 when(q.getSingleResult()).thenReturn(null);   // no HL7 schema here
             } else if (sql.contains("from department")) {
@@ -314,5 +321,51 @@ class PartnerVisitImporterTest {
         assertThat(PartnerVisitImporter.marker("")).isNull();
         assertThat(PartnerVisitImporter.allergenName("Latex", null)).isEqualTo("Latex");
         assertThat(PartnerVisitImporter.allergenName("Latex", "Material")).isEqualTo("Latex (Material)");
+    }
+
+    @Test
+    void prescriptionsMatchTheMedicineByGenericNameOrBrand() throws Exception {
+        String file = """
+                {"encounter": {"ENCOUNTER_ID": "E1", "ENCOUNTER_TYPE": "Inpatient", "DEPARTMENT": "GENERAL CLINIC",
+                  "ENCOUNTER_START_TIME": "2026-11-18T14:07:32"},
+                 "diagnoses": [{"ICD_CODE": "J02.9"}],
+                 "prescriptions": [
+                   {"PRESCRIPTION_ID": "PR-1", "PRESCRIBED_AT": "2026-12-02T18:55:46", "DRUG_NAME": "Amlor 5mg",
+                    "GENERIC_NAME": "Amlodipine", "ROUTE": "ORAL", "FREQUENCY": "1 x Day", "DURATION": "30 Days",
+                    "QUANTITY": 30.0, "isPRN": false, "INSTRUCTIONS": "Take 1 tablet daily", "PRESCRIBED_BY": "Dr A"},
+                   {"PRESCRIPTION_ID": "PR-1", "DRUG_NAME": "Panadol 500mg Tab", "GENERIC_NAME": "acetaminophen x",
+                    "FREQUENCY": "3 x Day", "isPRN": true},
+                   {"PRESCRIPTION_ID": "PR-2", "DRUG_NAME": "drug0000", "GENERIC_NAME": "drug000"}]}
+                """;
+
+        PartnerVisitImporter.Imported done = importer.importVisit("E1", 1251L, file);
+
+        List<com.dazzle.asklepios.domain.PatientPrescription> headers = of(com.dazzle.asklepios.domain.PatientPrescription.class);
+        assertThat(headers).hasSize(1);   // PR-2 had nothing Ask knows
+        assertThat(headers.get(0).getPrescriptionDate()).isEqualTo(LocalDate.of(2026, 12, 2));
+        assertThat(headers.get(0).getStatus()).isEqualTo(com.dazzle.asklepios.domain.enumeration.PrescriptionStatus.SUBMITTED);
+        List<com.dazzle.asklepios.domain.PatientPrescriptionMedication> meds =
+                of(com.dazzle.asklepios.domain.PatientPrescriptionMedication.class);
+        assertThat(meds).extracting(com.dazzle.asklepios.domain.PatientPrescriptionMedication::getActiveIngredientId)
+                .containsExactly(5012L, 5199L);
+        assertThat(meds.get(1).getMedicationsId()).isEqualTo(1L);   // matched by brand
+        assertThat(meds.get(0).getIndicationIcd()).isEqualTo(4166L);   // the visit's primary diagnosis
+        assertThat(meds.get(0).getIndicationUse()).isEqualTo("3117947628386395");
+        assertThat(meds.get(0).getInstructions())
+                .isEqualTo("Take 1 tablet daily. Route: ORAL. Frequency: 1 x Day. Duration: 30 Days");
+        assertThat(meds.get(1).getInstructions()).isEqualTo("Frequency: 3 x Day (as needed)");
+        assertThat(meds.get(0).getQuantity()).isEqualByComparingTo("30");
+        assertThat(done.skipped()).containsExactly("prescription PR-2 'drug000': medicine not found in Ask");
+    }
+
+    @Test
+    void noPrescriptionWithoutADiagnosisForItsIndication() throws Exception {
+        PartnerVisitImporter.Imported done = importer.importVisit("E1", 1251L, """
+                {"encounter": {"ENCOUNTER_ID": "E1", "ENCOUNTER_START_TIME": "2026-11-18T14:07:32"},
+                 "prescriptions": [{"PRESCRIPTION_ID": "PR-1", "GENERIC_NAME": "Amlodipine"}]}
+                """);
+
+        assertThat(of(com.dazzle.asklepios.domain.PatientPrescription.class)).isEmpty();
+        assertThat(done.skipped()).containsExactly("prescription PR-1 'Amlodipine': no diagnosis in Ask for its indication");
     }
 }

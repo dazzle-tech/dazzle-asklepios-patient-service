@@ -5,6 +5,8 @@ import com.dazzle.asklepios.domain.BodyMeasurements;
 import com.dazzle.asklepios.domain.ExternalLabResult;
 import com.dazzle.asklepios.domain.ExternalRadiologyReport;
 import com.dazzle.asklepios.domain.PatientAllergies;
+import com.dazzle.asklepios.domain.PatientPrescription;
+import com.dazzle.asklepios.domain.PatientPrescriptionMedication;
 import com.dazzle.asklepios.domain.ProgressNote;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientDiagnosis;
@@ -21,6 +23,8 @@ import com.dazzle.asklepios.domain.enumeration.EncounterType;
 import com.dazzle.asklepios.domain.enumeration.TemplateType;
 import com.dazzle.asklepios.domain.enumeration.AllergenTypes;
 import com.dazzle.asklepios.domain.enumeration.PatientAllergyStatus;
+import com.dazzle.asklepios.domain.enumeration.PrescriptionInstructionsType;
+import com.dazzle.asklepios.domain.enumeration.PrescriptionStatus;
 import com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker;
 import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -177,11 +181,12 @@ public class PartnerVisitImporter {
         // diagnoses are replaced
         em.createQuery("delete from PatientDiagnosis d where d.encounterId = :id").setParameter("id", encounterId).executeUpdate();
         vitals(visit.path("vital_signs"), patient, encounterId, skipped);
-        diagnoses(visit.path("diagnoses"), patient, encounterId, skipped);
+        Long primaryIcd = diagnoses(visit.path("diagnoses"), patient, encounterId, skipped);
         bodyMeasurements(visit, patient, encounterId);
         allergies(visit.path("allergies"), patientId, encounterId);
         results(visit.path("results"), patientId, encounterId, skipped);
         clinicalNotes(visit.path("clinical_notes"), patient, encounter);
+        prescriptions(visit.path("prescriptions"), patient, encounter, primaryIcd, skipped);
         em.flush();
 
         String number = (String) em.createNativeQuery("select encounter_number from patient_encounters where id = :id")
@@ -252,8 +257,10 @@ public class PartnerVisitImporter {
         }
     }
 
-    private void diagnoses(JsonNode list, Patient patient, Long encounterId, List<String> skipped) {
+    /** Returns the primary diagnosis' ICD id (null when none was taken). */
+    private Long diagnoses(JsonNode list, Patient patient, Long encounterId, List<String> skipped) {
         boolean primaryTaken = false;
+        Long primary = null;
         for (JsonNode d : iterable(list)) {
             String code = text(d, "ICD_CODE");
             Long icdId = icd(code);
@@ -268,9 +275,117 @@ public class PartnerVisitImporter {
             row.setType(primaryTaken ? DiagnosisType.SECONDARY : DiagnosisType.PRIMARY);
             row.setSuspected(false);
             row.setMajor(!primaryTaken);
+            if (!primaryTaken) {
+                primary = icdId;
+            }
             primaryTaken = true;
             em.persist(row);
         }
+        return primary;
+    }
+
+    /**
+     * Prescriptions, one per PRESCRIPTION_ID. Ask needs each medicine's active ingredient: GENERIC_NAME is matched to
+     * an Ask active ingredient by name, else DRUG_NAME to an Ask brand (and its ingredient). The indication is the
+     * visit's primary diagnosis. Route, frequency, duration and the partner's instructions go in the instructions.
+     * A medicine Ask cannot match is listed in notTaken. Received again: replaced.
+     */
+    private void prescriptions(JsonNode list, Patient patient, PatientEncounter encounter, Long primaryIcd,
+                               List<String> skipped) {
+        Long encounterId = encounter.getId();
+        em.createQuery("delete from PatientPrescriptionMedication m where m.prescriptionHeader.id in "
+                        + "(select p.id from PatientPrescription p where p.encounterId = :id)")
+                .setParameter("id", encounterId).executeUpdate();
+        em.createQuery("delete from PatientPrescription p where p.encounterId = :id").setParameter("id", encounterId).executeUpdate();
+        if (!list.isArray() || list.isEmpty()) {
+            return;
+        }
+        String treatment = indicationTreatment();
+        java.util.Map<String, PatientPrescription> headers = new java.util.LinkedHashMap<>();
+        for (JsonNode m : iterable(list)) {
+            String id = firstNonNull(text(m, "PRESCRIPTION_ID"), "-");
+            String label = "prescription " + id + " '" + firstNonNull(text(m, "GENERIC_NAME"), text(m, "DRUG_NAME"), "?") + "'";
+            if (primaryIcd == null) {
+                skipped.add(label + ": no diagnosis in Ask for its indication");
+                continue;
+            }
+            Long[] found = medicine(text(m, "GENERIC_NAME"), text(m, "DRUG_NAME"));
+            if (found == null) {
+                skipped.add(label + ": medicine not found in Ask");
+                continue;
+            }
+            PatientPrescription header = headers.computeIfAbsent(id, k -> {
+                PatientPrescription h = new PatientPrescription();
+                h.setPatient(patient);
+                h.setEncounterId(encounterId);
+                java.time.LocalDate date = date(text(m, "PRESCRIBED_AT"));
+                h.setPrescriptionDate(date != null ? date : encounter.getEncounterDate());
+                h.setStatus(PrescriptionStatus.SUBMITTED);
+                h.setFromFacilityId(encounter.getFacilityId());
+                h.setFromDepartmentId(encounter.getDepartmentId());
+                h.setSubmitedBy(BY);
+                h.setSubmitedDate(firstNonNull(time(text(m, "PRESCRIBED_AT")), Instant.now()));
+                em.persist(h);
+                return h;
+            });
+            PatientPrescriptionMedication row = new PatientPrescriptionMedication();
+            row.setPrescriptionHeader(header);
+            row.setActiveIngredientId(found[0]);
+            row.setMedicationsId(found[1]);
+            row.setInstructionsType(PrescriptionInstructionsType.MANUAL_INSTRUCTIONS);
+            row.setInstructions(prescriptionInstructions(m));
+            BigDecimal quantity = positive(m.get("QUANTITY"));
+            row.setQuantity(quantity);
+            row.setIndicationUse(treatment);
+            row.setIndicationIcd(primaryIcd);
+            row.setChronicMedication(false);
+            row.setStatus(PrescriptionStatus.SUBMITTED);
+            row.setNotes(cut("From the partner hospital" + suffix(": ", text(m, "DRUG_NAME"))
+                    + suffix(", prescribed by ", text(m, "PRESCRIBED_BY")), 1000));
+            em.persist(row);
+        }
+    }
+
+    /** {Ask active ingredient id, Ask brand id or null}; null when Ask has neither the generic nor the brand. */
+    Long[] medicine(String genericName, String drugName) {
+        if (genericName != null) {
+            List<?> ids = em.createNativeQuery("select id from active_ingredients where lower(trim(name)) = :name order by id limit 1")
+                    .setParameter("name", genericName.trim().toLowerCase(Locale.ROOT)).getResultList();
+            if (!ids.isEmpty()) {
+                return new Long[] {((Number) ids.get(0)).longValue(), null};
+            }
+        }
+        if (drugName != null) {
+            List<?> rows = em.createNativeQuery("select b.id, bi.active_ingredient_id from brand_medication b "
+                            + "join brand_medication_active_ingredient bi on bi.brand_id = b.id "
+                            + "where lower(trim(b.name)) = :name order by b.id, bi.id limit 1")
+                    .setParameter("name", drugName.trim().toLowerCase(Locale.ROOT)).getResultList();
+            if (!rows.isEmpty()) {
+                Object[] r = (Object[]) rows.get(0);
+                return new Long[] {((Number) r[1]).longValue(), ((Number) r[0]).longValue()};
+            }
+        }
+        return null;
+    }
+
+    /** The "Treatment" indication (MED_INDICATION_USE / IND_TREATMENT) key. */
+    private String indicationTreatment() {
+        List<?> keys = em.createNativeQuery("select key::text from ap_lov_values where lov_code = 'MED_INDICATION_USE' "
+                + "and value_code = 'IND_TREATMENT' limit 1").getResultList();
+        return keys.isEmpty() ? "IND_TREATMENT" : String.valueOf(keys.get(0));
+    }
+
+    /** "<partner instructions>. Route: .. Frequency: .. Duration: .. (as needed)" */
+    static String prescriptionInstructions(JsonNode m) {
+        StringBuilder b = new StringBuilder();
+        b.append(firstNonNull(clean(text(m, "INSTRUCTIONS")), ""));
+        b.append(suffix(b.length() > 0 ? ". Route: " : "Route: ", text(m, "ROUTE")));
+        b.append(suffix(b.length() > 0 ? ". Frequency: " : "Frequency: ", text(m, "FREQUENCY")));
+        b.append(suffix(b.length() > 0 ? ". Duration: " : "Duration: ", text(m, "DURATION")));
+        if (m.path("isPRN").asBoolean(false)) {
+            b.append(" (as needed)");
+        }
+        return b.length() == 0 ? null : b.toString();
     }
 
     /** Weight and height (vital signs reading, else the visit header): one record, updated when received again. */
