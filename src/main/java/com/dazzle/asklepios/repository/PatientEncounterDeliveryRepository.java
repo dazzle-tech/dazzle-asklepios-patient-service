@@ -16,7 +16,8 @@ public interface PatientEncounterDeliveryRepository extends JpaRepository<Patien
 
     List<PatientEncounterDelivery> findByEncounterId(Long encounterId);
 
-    /** Visits a channel still has to deliver, oldest first. */
-    @Query("select d.encounterId from PatientEncounterDelivery d where d.channel = :channel and d.status = 'PENDING' order by d.id")
-    List<Long> findPendingEncounterIds(@Param("channel") String channel);
+    /** Visits a channel still has to deliver and has not given up on (fewer than maxAttempts failures), oldest first. */
+    @Query("select d.encounterId from PatientEncounterDelivery d where d.channel = :channel and d.status = 'PENDING'"
+            + " and d.attempts < :maxAttempts order by d.id")
+    List<Long> findPendingEncounterIds(@Param("channel") String channel, @Param("maxAttempts") int maxAttempts);
 }

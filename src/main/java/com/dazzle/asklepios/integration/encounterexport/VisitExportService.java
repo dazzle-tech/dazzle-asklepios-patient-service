@@ -51,6 +51,8 @@ public class VisitExportService {
     private static final Logger LOG = LoggerFactory.getLogger(VisitExportService.class);
     static final String WAITING_FOR_PARTNER_ID = "waiting for the partner patient id";
     public static final String PULL_PREFIX = "PULL:";
+    /** After this many failed tries a visit is left (with its last error) until it is closed again. */
+    static final int MAX_ATTEMPTS = 10;
 
     private final PartnerProperties properties;
     private final EncounterExportBuilder builder;
@@ -170,7 +172,7 @@ public class VisitExportService {
                 continue;
             }
             try {
-                deliveries.findPendingEncounterIds(channel.name()).forEach(id -> deliver(id, channel));
+                deliveries.findPendingEncounterIds(channel.name(), MAX_ATTEMPTS).forEach(id -> deliver(id, channel));
             } catch (Exception e) {
                 LOG.warn("[VISIT-EXPORT] could not read the visits waiting for {}: {}", channel.name(), e.getMessage());
             }

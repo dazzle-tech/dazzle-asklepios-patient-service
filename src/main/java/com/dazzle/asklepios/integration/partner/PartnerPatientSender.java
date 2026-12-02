@@ -296,12 +296,12 @@ public class PartnerPatientSender {
         try {
             ResponseEntity<String> response;
             try {
-                response = post(body, token(false));
+                response = post(properties.getRegisterPath(), body, token(false));
             } catch (RestClientResponseException e) {
                 if (e.getStatusCode().value() != 401 || !properties.isLoginConfigured()) {
                     throw e;
                 }
-                response = post(body, token(true));   // token expired early: log in again once
+                response = post(properties.getRegisterPath(), body, token(true));   // token expired early: log in again once
             }
             JsonNode answer = parse(response.getBody());
             if (answer != null && answer.path("success").asBoolean(false)) {
@@ -332,9 +332,24 @@ public class PartnerPatientSender {
         }
     }
 
-    private ResponseEntity<String> post(String body, String token) {
+    /**
+     * Posts a JSON body to another path of the partner, with the same login (logs in again once on 401).
+     * Used by the visit channel. Throws on HTTP errors and when the login fails.
+     */
+    public ResponseEntity<String> postJson(String path, String body) {
+        try {
+            return post(path, body, token(false));
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() != 401 || !properties.isLoginConfigured()) {
+                throw e;
+            }
+            return post(path, body, token(true));
+        }
+    }
+
+    private ResponseEntity<String> post(String path, String body, String token) {
         RestClient.RequestBodySpec request = client().post()
-                .uri(properties.getRegisterPath())
+                .uri(path)
                 .contentType(MediaType.APPLICATION_JSON);
         if (token != null) {
             request = request.header(properties.getTokenHeader(), properties.getTokenPrefix() + token);

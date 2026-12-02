@@ -94,8 +94,9 @@ class VisitExportServiceTest {
                 .filter(r -> r.getEncounterId().equals(i.getArgument(0)) && r.getChannel().equals(i.getArgument(1))).findFirst());
         when(deliveries.findByEncounterId(any())).thenAnswer(i -> rows.stream()
                 .filter(r -> r.getEncounterId().equals(i.getArgument(0))).toList());
-        when(deliveries.findPendingEncounterIds(anyString())).thenAnswer(i -> rows.stream()
-                .filter(r -> r.getChannel().equals(i.getArgument(0)) && PatientEncounterDelivery.PENDING.equals(r.getStatus()))
+        when(deliveries.findPendingEncounterIds(anyString(), org.mockito.ArgumentMatchers.anyInt())).thenAnswer(i -> rows.stream()
+                .filter(r -> r.getChannel().equals(i.getArgument(0)) && PatientEncounterDelivery.PENDING.equals(r.getStatus())
+                        && r.getAttempts() < i.<Integer>getArgument(1))
                 .map(PatientEncounterDelivery::getEncounterId).toList());
         when(deliveries.save(any())).thenAnswer(i -> {
             PatientEncounterDelivery row = i.getArgument(0);

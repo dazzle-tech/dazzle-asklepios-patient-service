@@ -55,6 +55,22 @@ public class PartnerProperties {
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
 
+    /**
+     * Partner path each closed visit is posted to, with {patientId} (Ask patient id) and {encounterId} (Ask visit
+     * number), e.g. /HISAPI/api/v1/encounter-import/patients/{patientId}/encounters/{encounterId}. Empty = off.
+     */
+    private String visitApiPath;
+
+    /** true = the partner only checks the visit (?validateOnly=true) and keeps nothing: for the first tests. */
+    private boolean visitApiValidateOnly = false;
+
+    public String getVisitApiPath() { return visitApiPath; }
+    public void setVisitApiPath(String visitApiPath) { this.visitApiPath = visitApiPath; }
+    public boolean isVisitApiValidateOnly() { return visitApiValidateOnly; }
+    public void setVisitApiValidateOnly(boolean visitApiValidateOnly) { this.visitApiValidateOnly = visitApiValidateOnly; }
+    /** The visit API is used when the partner is set up and a path is given. */
+    public boolean isVisitApiOn() { return isActive() && visitApiPath != null && !visitApiPath.isBlank(); }
+
     /** true = keep the JSON of every closed visit (patient_encounter_export), for the pull API and the channels. */
     private boolean visitRecord = false;
 
@@ -70,7 +86,7 @@ public class PartnerProperties {
     public void setVisitFolder(String visitFolder) { this.visitFolder = visitFolder; }
     public boolean isVisitFolderOn() { return visitFolder != null && !visitFolder.isBlank(); }
     /** Visits are kept when asked for, and always when a channel needs them. */
-    public boolean isVisitRecordOn() { return visitRecord || isVisitFolderOn(); }
+    public boolean isVisitRecordOn() { return visitRecord || isVisitFolderOn() || isVisitApiOn(); }
     public long getVisitRetryMs() { return visitRetryMs; }
     public void setVisitRetryMs(long visitRetryMs) { this.visitRetryMs = visitRetryMs; }
     public Long getDefaultFacilityId() { return defaultFacilityId; }
