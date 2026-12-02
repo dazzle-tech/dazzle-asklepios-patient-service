@@ -286,6 +286,7 @@ application:
       # partner path each closed visit is posted to; {patientId} = Ask patient id, {encounterId} = Ask visit number. Empty = off.
       visit-api-path: ${PARTNER_VISIT_API_PATH:}
       visit-api-validate-only: ${PARTNER_VISIT_API_VALIDATE_ONLY:false}   # true = the partner only checks the visit, keeps nothing
+      visit-api-read-timeout-ms: ${PARTNER_VISIT_API_READ_TIMEOUT_MS:60000}   # the partner imports the visit before answering
       visit-retry-ms: ${PARTNER_VISIT_RETRY_MS:300000}   # visits not yet delivered to a channel are tried again this often
       # Key the partner sends in X-Api-Key to POST /api/patient/integration/partner/visits.
       # Empty = that endpoint rejects every request. Set PARTNER_INBOUND_API_KEY on the server.

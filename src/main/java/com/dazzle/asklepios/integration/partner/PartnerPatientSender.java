@@ -338,17 +338,21 @@ public class PartnerPatientSender {
      */
     public ResponseEntity<String> postJson(String path, String body) {
         try {
-            return post(path, body, token(false));
+            return post(visitClient(), path, body, token(false));
         } catch (RestClientResponseException e) {
             if (e.getStatusCode().value() != 401 || !properties.isLoginConfigured()) {
                 throw e;
             }
-            return post(path, body, token(true));
+            return post(visitClient(), path, body, token(true));
         }
     }
 
     private ResponseEntity<String> post(String path, String body, String token) {
-        RestClient.RequestBodySpec request = client().post()
+        return post(client(), path, body, token);
+    }
+
+    private ResponseEntity<String> post(RestClient client, String path, String body, String token) {
+        RestClient.RequestBodySpec request = client.post()
                 .uri(path)
                 .contentType(MediaType.APPLICATION_JSON);
         if (token != null) {
@@ -551,6 +555,24 @@ public class PartnerPatientSender {
         if (scheduler != null) {
             scheduler.shutdownNow();
         }
+    }
+
+    private volatile RestClient visitRestClient;
+
+    /** Same partner, longer read timeout (visit-api-read-timeout-ms). */
+    private RestClient visitClient() {
+        RestClient c = visitRestClient;
+        if (c == null) {
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+            factory.setConnectTimeout(properties.getConnectTimeoutMs());
+            factory.setReadTimeout(properties.getVisitApiReadTimeoutMs());
+            c = restClientBuilder.clone()
+                    .baseUrl(properties.getBaseUrl().replaceAll("/+$", ""))
+                    .requestFactory(factory)
+                    .build();
+            visitRestClient = c;
+        }
+        return c;
     }
 
     private RestClient client() {

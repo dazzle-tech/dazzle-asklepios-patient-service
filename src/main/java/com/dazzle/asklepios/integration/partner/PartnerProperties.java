@@ -52,6 +52,9 @@ public class PartnerProperties {
     private int connectTimeoutMs = 3000;
     private int readTimeoutMs = 10000;
 
+    /** Read timeout for the visit API: the partner imports the visit (and may register the patient) before answering. */
+    private int visitApiReadTimeoutMs = 60000;
+
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
 
@@ -150,5 +153,7 @@ public class PartnerProperties {
     public int getConnectTimeoutMs() { return connectTimeoutMs; }
     public void setConnectTimeoutMs(int connectTimeoutMs) { this.connectTimeoutMs = connectTimeoutMs; }
     public int getReadTimeoutMs() { return readTimeoutMs; }
+    public int getVisitApiReadTimeoutMs() { return visitApiReadTimeoutMs; }
+    public void setVisitApiReadTimeoutMs(int visitApiReadTimeoutMs) { this.visitApiReadTimeoutMs = visitApiReadTimeoutMs; }
     public void setReadTimeoutMs(int readTimeoutMs) { this.readTimeoutMs = readTimeoutMs; }
 }

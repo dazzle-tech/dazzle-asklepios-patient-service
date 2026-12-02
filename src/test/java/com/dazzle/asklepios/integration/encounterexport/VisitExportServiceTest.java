@@ -296,4 +296,14 @@ class VisitExportServiceTest {
         assertThat(row("PULL:apex_job").getStatus()).isEqualTo(PatientEncounterDelivery.DELIVERED);
         assertThat(service.acknowledge(99L, "apex job", null)).isFalse();
     }
+
+    @Test
+    void anErrorShowsWhatReallyHappened() {
+        Exception wrapped = new org.springframework.web.client.RestClientException(
+                "Error while extracting response for type [byte[]]", new java.net.SocketTimeoutException("Read timed out"));
+        assertThat(VisitExportService.describe(wrapped))
+                .isEqualTo("RestClientException: Error while extracting response for type [byte[]]"
+                        + " <- SocketTimeoutException: Read timed out");
+        assertThat(VisitExportService.describe(new IllegalStateException("plain"))).isEqualTo("IllegalStateException: plain");
+    }
 }

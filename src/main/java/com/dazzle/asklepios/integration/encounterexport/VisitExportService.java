@@ -219,7 +219,7 @@ public class VisitExportService {
                 LOG.info("[VISIT-EXPORT] encounterId={} delivered to {} ({})", encounterId, channel.name(),
                         row.getLocation());
             } catch (Exception e) {
-                String error = e.getClass().getSimpleName() + ": " + e.getMessage();
+                String error = describe(e);
                 LOG.warn("[VISIT-EXPORT] encounterId={} not delivered to {}: {}", encounterId, channel.name(), error);
                 try {
                     row.setAttempts(row.getAttempts() + 1);
@@ -326,6 +326,16 @@ public class VisitExportService {
     private static Long askPatientId(Map<String, Object> message) {
         return message.get("patient") instanceof Map<?, ?> p && p.get("askPatientId") instanceof Number n
                 ? n.longValue() : null;
+    }
+
+    /** The error and, when it wraps another, its root cause: the part that says what actually happened. */
+    static String describe(Throwable e) {
+        String text = e.getClass().getSimpleName() + ": " + e.getMessage();
+        Throwable root = e;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        return root == e ? text : text + " <- " + root.getClass().getSimpleName() + ": " + root.getMessage();
     }
 
     private static String cut(String s) {
