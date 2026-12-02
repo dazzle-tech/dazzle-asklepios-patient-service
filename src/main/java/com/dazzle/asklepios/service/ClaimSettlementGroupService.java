@@ -52,6 +52,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -103,6 +104,7 @@ public class ClaimSettlementGroupService {
             String encounterNumber,
             Pageable pageable
     ) {
+        // No claim type: invoices of all claim types (one row per invoice and claim type)
         return claimSubmissionService.listPendingInsuranceInvoices(
                 payorId,
                 payerNphiesId,
@@ -123,7 +125,12 @@ public class ClaimSettlementGroupService {
         if (request == null) {
             throw requiredInvoices();
         }
-        waseelClaimClassification.assertTypeAndOptionalSubType(request.claimType(), request.claimSubType());
+        boolean allClaimTypes = request.claimType() == null;
+        if (allClaimTypes) {
+            requireNoSubTypeForAllClaimTypes(request.claimSubType());
+        } else {
+            waseelClaimClassification.assertTypeAndOptionalSubType(request.claimType(), request.claimSubType());
+        }
         requireTables();
 
         List<Long> invoiceIds = distinctIds(request.financialDocumentIds());
@@ -147,14 +154,33 @@ public class ClaimSettlementGroupService {
         }
 
         PayorChoice payor = samePayor(invoices);
-        Map<Long, PendingClaimInvoiceResponse> eligible = eligibleById(
-                payor,
-                request.claimType(),
-                request.claimSubType()
-        );
+        List<WaseelClaimType> claimTypes = allClaimTypes
+                ? List.of(WaseelClaimType.values())
+                : List.of(request.claimType());
+        Map<WaseelClaimType, Map<Long, PendingClaimInvoiceResponse>> eligibleByType = new LinkedHashMap<>();
+        for (WaseelClaimType claimType : claimTypes) {
+            eligibleByType.put(claimType, eligibleById(payor, claimType, request.claimSubType()));
+        }
+
+        // One statement line per invoice and claim type it can be claimed under
+        Map<Long, List<WaseelClaimType>> claimTypesByInvoice = new LinkedHashMap<>();
         for (FinancialDocument invoice : invoices) {
-            PendingClaimInvoiceResponse row = eligible.get(invoice.getId());
-            if (row == null) {
+            List<WaseelClaimType> invoiceClaimTypes = new ArrayList<>();
+            for (Map.Entry<WaseelClaimType, Map<Long, PendingClaimInvoiceResponse>> entry : eligibleByType.entrySet()) {
+                PendingClaimInvoiceResponse row = entry.getValue().get(invoice.getId());
+                if (row == null) {
+                    continue;
+                }
+                if (!row.selectable()) {
+                    throw new BadRequestAlertException(
+                            "Invoice " + label(invoice) + " has a test result that is not Result Approved.",
+                            ENTITY_NAME,
+                            "claim.resultsNotApproved"
+                    );
+                }
+                invoiceClaimTypes.add(entry.getKey());
+            }
+            if (invoiceClaimTypes.isEmpty()) {
                 throw new BadRequestAlertException(
                         "Invoice " + label(invoice)
                                 + " is not eligible for a statement of account.",
@@ -162,15 +188,14 @@ public class ClaimSettlementGroupService {
                         "settlement.invoice.ineligible"
                 );
             }
-            if (!row.selectable()) {
-                throw new BadRequestAlertException(
-                        "Invoice " + label(invoice) + " has a test result that is not Result Approved.",
-                        ENTITY_NAME,
-                        "claim.resultsNotApproved"
-                );
-            }
+            claimTypesByInvoice.put(invoice.getId(), invoiceClaimTypes);
         }
-        claimSettlementMembershipService.assertNotInActiveSettlement(invoiceIds, request.claimType());
+        for (WaseelClaimType claimType : claimTypes) {
+            claimSettlementMembershipService.assertNotInActiveSettlement(
+                    invoicesOfClaimType(claimTypesByInvoice, claimType),
+                    claimType
+            );
+        }
 
         ClaimSettlement settlement = ClaimSettlement.builder()
                 .settlementNo(claimSettlementNumberService.allocateSettlementNo())
@@ -188,13 +213,15 @@ public class ClaimSettlementGroupService {
         try {
             settlement = claimSettlementRepository.saveAndFlush(settlement);
             List<ClaimSettlementInvoice> lines = new ArrayList<>();
-            for (Long invoiceId : invoiceIds) {
-                lines.add(ClaimSettlementInvoice.builder()
-                        .settlementId(settlement.getId())
-                        .financialDocumentId(invoiceId)
-                        .claimType(settlement.getClaimType())
-                        .membershipStatus(ClaimSettlementMembershipStatus.ACTIVE)
-                        .build());
+            for (Map.Entry<Long, List<WaseelClaimType>> entry : claimTypesByInvoice.entrySet()) {
+                for (WaseelClaimType claimType : entry.getValue()) {
+                    lines.add(ClaimSettlementInvoice.builder()
+                            .settlementId(settlement.getId())
+                            .financialDocumentId(entry.getKey())
+                            .claimType(claimType)
+                            .membershipStatus(ClaimSettlementMembershipStatus.ACTIVE)
+                            .build());
+                }
             }
             claimSettlementInvoiceRepository.saveAll(lines);
             claimSettlementInvoiceRepository.flush();
@@ -210,9 +237,10 @@ public class ClaimSettlementGroupService {
 
         claimSettlementMembershipService.recalculate(settlement.getId());
         log.info(
-                "[CLAIM_SETTLEMENT] Created settlementNo={} invoices={} payorId={}",
+                "[CLAIM_SETTLEMENT] Created settlementNo={} invoices={} claimTypes={} payorId={}",
                 settlement.getSettlementNo(),
                 invoiceIds.size(),
+                allClaimTypes ? "ALL" : request.claimType(),
                 payor.payorId()
         );
         return detail(settlement.getId());
@@ -267,8 +295,8 @@ public class ClaimSettlementGroupService {
                 .orElseThrow(() -> notFound(settlementId));
         claimSettlementMembershipService.reconcileLinkedClaims(settlementId);
 
-        List<Long> invoiceIds = claimSettlementMembershipService.unlinkedActiveDocumentIds(settlementId);
-        if (invoiceIds.isEmpty()) {
+        List<ClaimSettlementInvoice> lines = claimSettlementMembershipService.unlinkedActiveLines(settlementId);
+        if (lines.isEmpty()) {
             throw new BadRequestAlertException(
                     "This statement has no invoices left to submit.",
                     ENTITY_NAME,
@@ -278,27 +306,34 @@ public class ClaimSettlementGroupService {
 
         List<ClaimRequest> claims = new ArrayList<>();
         List<String> failures = new ArrayList<>();
-        for (Long invoiceId : invoiceIds) {
+        for (ClaimSettlementInvoice line : lines) {
+            Long invoiceId = line.getFinancialDocumentId();
+            // A statement of all claim types submits each line under its own claim type
+            WaseelClaimType claimType = line.getClaimType() != null ? line.getClaimType() : settlement.getClaimType();
+            String invoiceName = settlement.getClaimType() == null
+                    ? "Invoice " + invoiceId + " (" + claimType + ")"
+                    : "Invoice " + invoiceId;
             try {
                 ClaimRequest claim = claimSubmissionService.submitForInsuranceInvoice(
                         invoiceId,
-                        settlement.getClaimType(),
+                        claimType,
                         settlement.getClaimSubType(),
                         false
                 );
                 if (claim == null) {
-                    failures.add("Invoice " + invoiceId + " did not produce a claim.");
+                    failures.add(invoiceName + " did not produce a claim.");
                     continue;
                 }
                 claims.add(claim);
             } catch (RuntimeException ex) {
                 log.error(
-                        "[CLAIM_SETTLEMENT] Submit failed settlementId={} invoiceId={}",
+                        "[CLAIM_SETTLEMENT] Submit failed settlementId={} invoiceId={} claimType={}",
                         settlementId,
                         invoiceId,
+                        claimType,
                         ex
                 );
-                failures.add(ex.getMessage() == null ? "Invoice " + invoiceId + " could not be submitted." : ex.getMessage());
+                failures.add(ex.getMessage() == null ? invoiceName + " could not be submitted." : ex.getMessage());
             }
         }
 
@@ -345,6 +380,27 @@ public class ClaimSettlementGroupService {
                         Function.identity(),
                         (left, right) -> left
                 ));
+    }
+
+    /** A sub type belongs to one claim type, so a statement of all claim types takes none. */
+    private void requireNoSubTypeForAllClaimTypes(WaseelClaimSubType claimSubType) {
+        if (claimSubType != null) {
+            throw new BadRequestAlertException(
+                    "Select a claim type to filter by sub type.",
+                    ENTITY_NAME,
+                    "settlement.subTypeNeedsClaimType"
+            );
+        }
+    }
+
+    private List<Long> invoicesOfClaimType(
+            Map<Long, List<WaseelClaimType>> claimTypesByInvoice,
+            WaseelClaimType claimType
+    ) {
+        return claimTypesByInvoice.entrySet().stream()
+                .filter(entry -> entry.getValue().contains(claimType))
+                .map(Map.Entry::getKey)
+                .toList();
     }
 
     private PayorChoice samePayor(List<FinancialDocument> invoices) {
@@ -425,19 +481,23 @@ public class ClaimSettlementGroupService {
             ClaimSettlement settlement,
             List<ClaimSettlementInvoice> lines
     ) {
-        int active = 0;
-        int released = 0;
+        // A statement of all claim types has one line per invoice and claim type: count invoices
+        Set<Long> activeInvoices = new LinkedHashSet<>();
+        Set<Long> releasedInvoices = new LinkedHashSet<>();
         int unlinked = 0;
         for (ClaimSettlementInvoice line : lines) {
             if (line.getMembershipStatus() == ClaimSettlementMembershipStatus.RELEASED) {
-                released++;
+                releasedInvoices.add(line.getFinancialDocumentId());
                 continue;
             }
-            active++;
+            activeInvoices.add(line.getFinancialDocumentId());
             if (line.getClaimRequestId() == null) {
                 unlinked++;
             }
         }
+        int active = activeInvoices.size();
+        releasedInvoices.removeAll(activeInvoices);
+        int released = releasedInvoices.size();
 
         return new ClaimSettlementGroupSummaryResponse(
                 settlement.getId(),
@@ -531,7 +591,8 @@ public class ClaimSettlementGroupService {
                     claim == null ? null : patientShare(items, chargeLines),
                     line.getMembershipStatus(),
                     line.getReleaseReason(),
-                    line.getReleasedAt()
+                    line.getReleasedAt(),
+                    line.getClaimType()
             ));
         }
         return rows;

@@ -2,6 +2,7 @@ package com.dazzle.asklepios.service.dto.billing;
 
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimSettlementMembershipStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -21,6 +22,7 @@ public record ClaimSettlementInvoiceLineResponse(
         BigDecimal patientShare,
         ClaimSettlementMembershipStatus membershipStatus,
         String releaseReason,
-        Instant releasedAt
+        Instant releasedAt,
+        WaseelClaimType claimType
 ) {
 }

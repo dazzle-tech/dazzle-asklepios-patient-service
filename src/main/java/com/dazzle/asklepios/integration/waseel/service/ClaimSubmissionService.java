@@ -72,6 +72,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -81,6 +82,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Slf4j
 @Service
@@ -439,18 +441,30 @@ public class ClaimSubmissionService {
             String encounterNumber,
             Pageable pageable
     ) {
-        List<PendingClaimInvoiceResponse> rows = listPendingInsuranceInvoices(
-                payorId,
-                payerNphiesId,
-                fromDate,
-                toDate,
-                encounterDateFrom,
-                encounterDateTo,
-                claimType,
-                claimSubType,
-                medicalRecordNumber,
-                encounterNumber
-        );
+        List<PendingClaimInvoiceResponse> rows = claimType == null
+                ? listPendingForAllClaimTypes(
+                        payorId,
+                        payerNphiesId,
+                        fromDate,
+                        toDate,
+                        encounterDateFrom,
+                        encounterDateTo,
+                        claimSubType,
+                        medicalRecordNumber,
+                        encounterNumber
+                )
+                : listPendingInsuranceInvoices(
+                        payorId,
+                        payerNphiesId,
+                        fromDate,
+                        toDate,
+                        encounterDateFrom,
+                        encounterDateTo,
+                        claimType,
+                        claimSubType,
+                        medicalRecordNumber,
+                        encounterNumber
+                );
         Page<PendingClaimInvoiceResponse> page = toPage(rows, pageable);
         log.info(
                 "[CLAIM_BATCH] Pending invoices page={} size={} returned={} total={}",
@@ -460,6 +474,52 @@ public class ClaimSubmissionService {
                 page.getTotalElements()
         );
         return page;
+    }
+
+    /**
+     * No claim type means all claim types: one row per invoice and claim type it can still be claimed under,
+     * newest first, with the rows of one invoice together. A sub type belongs to one claim type, so none is taken.
+     */
+    private List<PendingClaimInvoiceResponse> listPendingForAllClaimTypes(
+            Long payorId,
+            String payerNphiesId,
+            Instant fromDate,
+            Instant toDate,
+            LocalDate encounterDateFrom,
+            LocalDate encounterDateTo,
+            WaseelClaimSubType claimSubType,
+            String medicalRecordNumber,
+            String encounterNumber
+    ) {
+        if (claimSubType != null) {
+            throw new BadRequestAlertException(
+                    "Select a claim type to filter by sub type.",
+                    "claim",
+                    "claim.subTypeNeedsClaimType"
+            );
+        }
+
+        return Stream.of(WaseelClaimType.values())
+                .flatMap(claimType -> listPendingInsuranceInvoices(
+                        payorId,
+                        payerNphiesId,
+                        fromDate,
+                        toDate,
+                        encounterDateFrom,
+                        encounterDateTo,
+                        claimType,
+                        null,
+                        medicalRecordNumber,
+                        encounterNumber
+                ).stream())
+                .sorted(Comparator
+                        .comparing(PendingClaimInvoiceResponse::createdDate,
+                                Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(PendingClaimInvoiceResponse::financialDocumentId,
+                                Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(PendingClaimInvoiceResponse::claimType,
+                                Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
     }
 
     private String claimSearchToken(String value) {

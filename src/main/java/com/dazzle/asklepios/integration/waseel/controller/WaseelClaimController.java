@@ -216,7 +216,7 @@ public class WaseelClaimController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant toDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate encounterDateTo,
-            @RequestParam WaseelClaimType claimType,
+            @RequestParam(required = false) WaseelClaimType claimType,
             @RequestParam(required = false) WaseelClaimSubType claimSubType,
             @RequestParam(required = false) String medicalRecordNumber,
             @RequestParam(required = false) String encounterNumber,
