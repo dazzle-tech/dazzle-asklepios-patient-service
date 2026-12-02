@@ -2,6 +2,7 @@ package com.dazzle.asklepios.web.rest;
 
 import com.dazzle.asklepios.domain.enumeration.TeleconsultationPriority;
 import com.dazzle.asklepios.domain.enumeration.TeleconsultationRequestStatus;
+import com.dazzle.asklepios.security.AuthoritiesConstants;
 import com.dazzle.asklepios.service.TeleconsultationRequestService;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationProgressNoteDTO;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationReasonDTO;
@@ -17,6 +18,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -54,6 +56,28 @@ public class TeleconsultationRequestController {
                 priority,
                 patientName,
                 departmentId,
+                pageable
+        );
+        HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(
+                ServletUriComponentsBuilder.fromCurrentRequest(),
+                page
+        );
+        return ResponseEntity.ok().headers(headers).body(page.getContent());
+    }
+
+    /**
+     * Mobile patient list: returns teleconsultation requests for the authenticated patient.
+     * Optional filters: facilityId, status. Sort example: requestedAt,desc.
+     */
+    @GetMapping("/teleconsultation-requests/mobile")
+    public ResponseEntity<List<TeleconsultationRequestVM>> searchForAuthenticatedPatient(
+            @RequestParam(required = false) Long facilityId,
+            @RequestParam(required = false) TeleconsultationRequestStatus status,
+            Pageable pageable
+    ) {
+        Page<TeleconsultationRequestVM> page = teleconsultationRequestService.searchForAuthenticatedPatient(
+                facilityId,
+                status,
                 pageable
         );
         HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(
