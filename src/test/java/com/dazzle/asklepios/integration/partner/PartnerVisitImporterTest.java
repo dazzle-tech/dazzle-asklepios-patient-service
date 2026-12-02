@@ -368,4 +368,53 @@ class PartnerVisitImporterTest {
         assertThat(of(com.dazzle.asklepios.domain.PatientPrescription.class)).isEmpty();
         assertThat(done.skipped()).containsExactly("prescription PR-1 'Amlodipine': no diagnosis in Ask for its indication");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void historyGoesToThePatientsHistoryAsFreeTextOnce() throws Exception {
+        String known = "Amlodipine 5 mg tablet - Dose 5 mg orally once daily";
+        when(em.createQuery(anyString(), eq(Long.class))).thenAnswer(i -> {
+            TypedQuery<Long> q = mock(TypedQuery.class);
+            String[] text = new String[1];
+            when(q.setParameter(anyString(), any())).thenAnswer(p -> {
+                if ("t".equals(p.getArgument(0))) text[0] = p.getArgument(1);
+                return q;
+            });
+            when(q.getSingleResult()).thenAnswer(r -> known.equals(text[0]) ? 1L : 0L);   // the patient has it already
+            return q;
+        });
+
+        PartnerVisitImporter.Imported done = importer.importVisit("E1", 1247L, """
+                {"encounter": {"ENCOUNTER_ID": "E1", "ENCOUNTER_START_TIME": "2026-11-18T14:07:32"},
+                 "past_medical_history": [
+                   {"CATEGORY": "Disease", "ITEM": "", "DETAILS": ""},
+                   {"CATEGORY": "Disease", "ITEM": "Hypertension", "DETAILS": "since 2021"},
+                   {"CATEGORY": "Family", "ITEM": "Diabetes", "DETAILS": "Father: type 2 diabetes", "DATE": "2026-11-18T14:14:15"},
+                   {"CATEGORY": "Home / chronic medication", "ITEM": "Atorvastatin 20 mg tablet", "DETAILS": "once daily at night", "DATE": "2023-11-18T00:00:00"},
+                   {"CATEGORY": "Home / chronic medication", "ITEM": "Amlodipine 5 mg tablet", "DETAILS": "Dose 5 mg orally once daily"},
+                   {"CATEGORY": "Social", "ITEM": "Non-smoker, Alcohol: yes", "DETAILS": ""},
+                   {"CATEGORY": "Vaccines", "ITEM": "Flu 2025", "DETAILS": ""}]}
+                """);
+
+        assertThat(of(com.dazzle.asklepios.domain.PatientProblem.class)).extracting(com.dazzle.asklepios.domain.PatientProblem::getFreeText)
+                .containsExactly("Hypertension - since 2021");   // the empty line is left out
+        com.dazzle.asklepios.domain.FamilyHistory family = of(com.dazzle.asklepios.domain.FamilyHistory.class).get(0);
+        assertThat(family.getFreeText()).isEqualTo("Diabetes - Father: type 2 diabetes");
+        assertThat(family.getPatientIsFree()).isTrue();
+        List<com.dazzle.asklepios.domain.CurrentMedication> meds = of(com.dazzle.asklepios.domain.CurrentMedication.class);
+        assertThat(meds).extracting(com.dazzle.asklepios.domain.CurrentMedication::getFreeText)
+                .containsExactly("Atorvastatin 20 mg tablet - once daily at night");   // amlodipine is already there
+        assertThat(meds.get(0).getStartDate()).isNotNull();
+        assertThat(of(com.dazzle.asklepios.domain.SocialHistory.class)).extracting(com.dazzle.asklepios.domain.SocialHistory::getFreeText)
+                .containsExactly("Non-smoker, Alcohol: yes");
+        assertThat(done.skipped()).containsExactly("history 'Vaccines': no matching history in Ask");
+    }
+
+    @Test
+    void historyCategories() {
+        assertThat(PartnerVisitImporter.historyType("Surgical history")).isEqualTo(com.dazzle.asklepios.domain.SurgicalHistory.class);
+        assertThat(PartnerVisitImporter.historyType("Previous hospitalizations")).isEqualTo(com.dazzle.asklepios.domain.Hospitalization.class);
+        assertThat(PartnerVisitImporter.historyType("Disease")).isEqualTo(com.dazzle.asklepios.domain.PatientProblem.class);
+        assertThat(PartnerVisitImporter.historyType("Other")).isNull();
+    }
 }

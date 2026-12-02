@@ -4,7 +4,13 @@ import com.dazzle.asklepios.domain.Appointment;
 import com.dazzle.asklepios.domain.BodyMeasurements;
 import com.dazzle.asklepios.domain.ExternalLabResult;
 import com.dazzle.asklepios.domain.ExternalRadiologyReport;
+import com.dazzle.asklepios.domain.CurrentMedication;
+import com.dazzle.asklepios.domain.FamilyHistory;
+import com.dazzle.asklepios.domain.Hospitalization;
 import com.dazzle.asklepios.domain.PatientAllergies;
+import com.dazzle.asklepios.domain.PatientProblem;
+import com.dazzle.asklepios.domain.SocialHistory;
+import com.dazzle.asklepios.domain.SurgicalHistory;
 import com.dazzle.asklepios.domain.PatientPrescription;
 import com.dazzle.asklepios.domain.PatientPrescriptionMedication;
 import com.dazzle.asklepios.domain.ProgressNote;
@@ -23,6 +29,7 @@ import com.dazzle.asklepios.domain.enumeration.EncounterType;
 import com.dazzle.asklepios.domain.enumeration.TemplateType;
 import com.dazzle.asklepios.domain.enumeration.AllergenTypes;
 import com.dazzle.asklepios.domain.enumeration.PatientAllergyStatus;
+import com.dazzle.asklepios.domain.enumeration.PatientHistoryStatus;
 import com.dazzle.asklepios.domain.enumeration.PrescriptionInstructionsType;
 import com.dazzle.asklepios.domain.enumeration.PrescriptionStatus;
 import com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker;
@@ -187,6 +194,7 @@ public class PartnerVisitImporter {
         results(visit.path("results"), patientId, encounterId, skipped);
         clinicalNotes(visit.path("clinical_notes"), patient, encounter);
         prescriptions(visit.path("prescriptions"), patient, encounter, primaryIcd, skipped);
+        history(visit.path("past_medical_history"), patient, skipped);
         em.flush();
 
         String number = (String) em.createNativeQuery("select encounter_number from patient_encounters where id = :id")
@@ -386,6 +394,108 @@ public class PartnerVisitImporter {
             b.append(" (as needed)");
         }
         return b.length() == 0 ? null : b.toString();
+    }
+
+    /**
+     * The partner's past medical history, into the patient's history as free text (the way Ask's screens save a typed
+     * entry: patientIsFree = true + the text). By CATEGORY: disease -> problems, family -> family history,
+     * medication -> current medications, social -> social history, surgical -> surgical history, hospital ->
+     * hospitalizations. The history belongs to the patient, not the visit: an entry the patient already has (same
+     * text) is not added again.
+     */
+    private void history(JsonNode list, Patient patient, List<String> skipped) {
+        for (JsonNode h : iterable(list)) {
+            String category = firstNonNull(text(h, "CATEGORY"), "");
+            String item = clean(text(h, "ITEM"));
+            String details = clean(text(h, "DETAILS"));
+            if (item == null && details == null) {
+                continue;   // an empty line of the partner's form
+            }
+            String text = cut(item == null ? details : details == null ? item : item + " - " + details, 2000);
+            Class<?> type = historyType(category);
+            if (type == null) {
+                skipped.add("history '" + category + "': no matching history in Ask");
+                continue;
+            }
+            Long same = em.createQuery("select count(h) from " + type.getSimpleName()
+                            + " h where h.patient.id = :p and h.freeText = :t and h.status = :active", Long.class)
+                    .setParameter("p", patient.getId()).setParameter("t", text)
+                    .setParameter("active", PatientHistoryStatus.ACTIVE).getSingleResult();
+            if (same != null && same > 0) {
+                continue;
+            }
+            java.util.Date date = legacyDate(text(h, "DATE"));
+            Object row;
+            if (type == PatientProblem.class) {
+                PatientProblem r = new PatientProblem();
+                r.setPatient(patient);
+                r.setPatientIsFree(true);
+                r.setFreeText(text);
+                r.setByPatient(false);
+                r.setSourceOfInformation("Partner hospital");
+                r.setDateOfDiagnosis(date);
+                r.setStatus(PatientHistoryStatus.ACTIVE);
+                row = r;
+            } else if (type == FamilyHistory.class) {
+                FamilyHistory r = new FamilyHistory();
+                r.setPatient(patient);
+                r.setPatientIsFree(true);
+                r.setFreeText(text);
+                r.setStatus(PatientHistoryStatus.ACTIVE);
+                row = r;
+            } else if (type == CurrentMedication.class) {
+                CurrentMedication r = new CurrentMedication();
+                r.setPatient(patient);
+                r.setPatientIsFree(true);
+                r.setFreeText(text);
+                r.setStartDate(date);
+                r.setStatus(PatientHistoryStatus.ACTIVE);
+                row = r;
+            } else if (type == SocialHistory.class) {
+                SocialHistory r = new SocialHistory();
+                r.setPatient(patient);
+                r.setPatientIsFree(true);
+                r.setFreeText(text);
+                r.setStatus(PatientHistoryStatus.ACTIVE);
+                row = r;
+            } else if (type == SurgicalHistory.class) {
+                SurgicalHistory r = new SurgicalHistory();
+                r.setPatient(patient);
+                r.setPatientIsFree(true);
+                r.setFreeText(text);
+                r.setDateOfSurgery(date);
+                r.setStatus(PatientHistoryStatus.ACTIVE);
+                row = r;
+            } else {
+                Hospitalization r = new Hospitalization();
+                r.setPatient(patient);
+                r.setPatientIsFree(true);
+                r.setFreeText(text);
+                r.setDateOfAdmission(date);
+                r.setStatus(PatientHistoryStatus.ACTIVE);
+                row = r;
+            }
+            em.persist(row);
+        }
+    }
+
+    /** The Ask history a partner category goes to; null = none. */
+    static Class<?> historyType(String category) {
+        String c = category == null ? "" : category.toLowerCase(Locale.ROOT);
+        if (c.contains("famil")) return FamilyHistory.class;
+        if (c.contains("medic") || c.contains("drug")) return CurrentMedication.class;
+        if (c.contains("social") || c.contains("habit")) return SocialHistory.class;
+        if (c.contains("surg") || c.contains("operation")) return SurgicalHistory.class;
+        if (c.contains("hospital") || c.contains("admission")) return Hospitalization.class;
+        if (c.contains("disease") || c.contains("problem") || c.contains("medical") || c.contains("illness")) {
+            return PatientProblem.class;
+        }
+        return null;
+    }
+
+    private java.util.Date legacyDate(String value) {
+        Instant at = time(value);
+        return at == null ? null : java.util.Date.from(at);
     }
 
     /** Weight and height (vital signs reading, else the visit header): one record, updated when received again. */
