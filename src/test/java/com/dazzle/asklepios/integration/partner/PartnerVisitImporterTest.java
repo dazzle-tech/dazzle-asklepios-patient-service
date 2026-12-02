@@ -66,6 +66,15 @@ class PartnerVisitImporterTest {
             return null;
         }).when(em).persist(any());
 
+        // any other typed query (allergies, notes, measurements already in the visit): none
+        when(em.createQuery(anyString(), any(Class.class))).thenAnswer(i -> {
+            TypedQuery<Object> q = mock(TypedQuery.class);
+            when(q.setParameter(anyString(), any())).thenReturn(q);
+            when(q.getResultList()).thenReturn(List.of());
+            when(q.getResultStream()).thenAnswer(r -> Stream.empty());
+            return q;
+        });
+
         TypedQuery<PatientEncounter> byPartnerId = mock(TypedQuery.class);
         when(em.createQuery(anyString(), eq(PatientEncounter.class))).thenReturn(byPartnerId);
         when(byPartnerId.setParameter(anyString(), any())).thenReturn(byPartnerId);
@@ -234,5 +243,76 @@ class PartnerVisitImporterTest {
         assertThat(PartnerVisitImporter.type("Inpatient")).isEqualTo(EncounterType.INPATIENT);
         assertThat(PartnerVisitImporter.type("Outpatient")).isEqualTo(EncounterType.CLINIC);
         assertThat(PartnerVisitImporter.type(null)).isEqualTo(EncounterType.CLINIC);
+    }
+
+    @Test
+    void takesResultsAllergiesNotesAndMeasurementsIntoTheirOwnTables() throws Exception {
+        String file = """
+                {"encounter": {"ENCOUNTER_ID": "E08728", "PATIENT_ID": "1000002653", "ENCOUNTER_TYPE": "Inpatient",
+                  "DEPARTMENT": "GENERAL CLINIC", "ENCOUNTER_START_TIME": "2026-11-18T14:07:32.067",
+                  "CHIEF_COMPLAINT": "Epigastric pain", "EXAM_ON_ADMISSION": "Epigastric tenderness",
+                  "PATIENT_CONDITION": "Alert, in pain"},
+                 "vital_signs": [{"TEMPERATURE": "37.8", "BP_SYSTOLIC": 142.0, "BP_DIASTOLIC": 88.0, "PULSE": "98.00",
+                                  "WEIGHT": 86.0, "HEIGHT": 178.0}],
+                 "allergies": [{"ALLERGY_TYPE": "Drug", "ALLERGEN": "Penicillin", "NOTE": "rash"},
+                               {"ALLERGY_TYPE": "Food", "ALLERGEN": "Peanuts", "NOTE": ""}],
+                 "results": [
+                   {"ORDER_TYPE": "Laboratory", "TEST_NAME": "complete blood count (cbc)", "RESULT_NAME": "WBC",
+                    "RESULT_VALUE": "12.4", "UNIT": "x10^9 cells/L", "REFERENCE_RANGE": "3.9-10.2", "FLAG": "HIGH",
+                    "RESULT_DATETIME": "2026-11-18T23:30:00", "APPROVED_BY": "Lab Doctor", "RADIOLOGY_OPINION": "0"},
+                   {"ORDER_TYPE": "Radiology", "TEST_NAME": "CT Abdomen", "RADIOLOGY_OPINION": "0",
+                    "TESTER_NOTES": "Oedematous pancreas, no collection.", "RESULT_DATETIME": "2026-11-19T10:00:00"}],
+                 "clinical_notes": [{"NOTE_TYPE": "Follow Up Note ", "AUTHOR": "Dr A", "AUTHOR_SPECIALTY": "GP Physician",
+                    "NOTE_DATETIME": "2026-11-19T09:00:00", "NOTE_TEXT": "Pain better.", "O_PHYSICAL_EXAM": "", "P_PLAN": "Start diet"},
+                    {"NOTE_TEXT": "", "O_PHYSICAL_EXAM": "", "P_PLAN": ""}]}
+                """;
+
+        importer.importVisit("E08728", 1247L, file);
+
+        PatientEncounter e = of(PatientEncounter.class).get(0);
+        assertThat(e.getEncounterType()).isEqualTo(EncounterType.INPATIENT);
+        assertThat(e.getPhysicalExaminationSummery()).isEqualTo("Epigastric tenderness");
+        assertThat(e.getNotes()).contains("Condition: Alert, in pain");
+
+        com.dazzle.asklepios.domain.BodyMeasurements m = of(com.dazzle.asklepios.domain.BodyMeasurements.class).get(0);
+        assertThat(m.getWeight()).isEqualByComparingTo("86");
+        assertThat(m.getHeight()).isEqualByComparingTo("178");
+
+        List<com.dazzle.asklepios.domain.PatientAllergies> allergies = of(com.dazzle.asklepios.domain.PatientAllergies.class);
+        assertThat(allergies).extracting(com.dazzle.asklepios.domain.PatientAllergies::getAllergenName)
+                .containsExactly("Penicillin", "Peanuts");
+        assertThat(allergies.get(0).getAllergenType()).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.MEDICATION);
+        assertThat(allergies.get(1).getAllergenType()).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.FOOD);
+        assertThat(allergies.get(0).getAllergenId()).isNull();
+        assertThat(allergies.get(0).getNote()).isEqualTo("rash");
+
+        com.dazzle.asklepios.domain.ExternalLabResult lab = of(com.dazzle.asklepios.domain.ExternalLabResult.class).get(0);
+        assertThat(lab.getTestName()).isEqualTo("WBC (complete blood count (cbc))");
+        assertThat(lab.getResultValue()).isEqualTo("12.4");
+        assertThat(lab.getNormalRangeValue()).isEqualTo("3.9-10.2");
+        assertThat(lab.getMarker()).isEqualTo(com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker.UPPER_LIMIT);
+        assertThat(lab.getResultDate()).isEqualTo(LocalDate.of(2026, 11, 18));
+        assertThat(lab.getEncounterId()).isEqualTo(e.getId());
+
+        com.dazzle.asklepios.domain.ExternalRadiologyReport rad = of(com.dazzle.asklepios.domain.ExternalRadiologyReport.class).get(0);
+        assertThat(rad.getTestName()).isEqualTo("CT Abdomen");
+        assertThat(rad.getReport()).isEqualTo("Oedematous pancreas, no collection.");
+
+        List<com.dazzle.asklepios.domain.ProgressNote> notes = of(com.dazzle.asklepios.domain.ProgressNote.class);
+        assertThat(notes).hasSize(1);   // the empty note is left out
+        assertThat(notes.get(0).getNoteText())
+                .startsWith("[Partner hospital] Follow Up Note - Dr A, GP Physician - 2026-11-19T09:00:00")
+                .contains("Pain better.").contains("Plan: Start diet");
+        assertThat(notes.get(0).getEncounter()).isSameAs(e);
+    }
+
+    @Test
+    void partnerFlagsAndAllergyTypes() {
+        assertThat(PartnerVisitImporter.marker("NORMAL")).isEqualTo(com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker.NORMAL_MARKER);
+        assertThat(PartnerVisitImporter.marker("L")).isEqualTo(com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker.LOWER_LIMIT);
+        assertThat(PartnerVisitImporter.marker("Critical High")).isEqualTo(com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker.CRITICAL_UPPER);
+        assertThat(PartnerVisitImporter.marker("")).isNull();
+        assertThat(PartnerVisitImporter.allergenType("Environment")).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.ENVIRONMENTAL_FACTOR);
+        assertThat(PartnerVisitImporter.allergenType("Something")).isEqualTo(com.dazzle.asklepios.domain.enumeration.AllergenTypes.OTHER);
     }
 }

@@ -1,6 +1,11 @@
 package com.dazzle.asklepios.integration.partner;
 
 import com.dazzle.asklepios.domain.Appointment;
+import com.dazzle.asklepios.domain.BodyMeasurements;
+import com.dazzle.asklepios.domain.ExternalLabResult;
+import com.dazzle.asklepios.domain.ExternalRadiologyReport;
+import com.dazzle.asklepios.domain.PatientAllergies;
+import com.dazzle.asklepios.domain.ProgressNote;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientDiagnosis;
 import com.dazzle.asklepios.domain.PatientEncounter;
@@ -14,6 +19,9 @@ import com.dazzle.asklepios.domain.enumeration.EncounterPriority;
 import com.dazzle.asklepios.domain.enumeration.EncounterReason;
 import com.dazzle.asklepios.domain.enumeration.EncounterType;
 import com.dazzle.asklepios.domain.enumeration.TemplateType;
+import com.dazzle.asklepios.domain.enumeration.AllergenTypes;
+import com.dazzle.asklepios.domain.enumeration.PatientAllergyStatus;
+import com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker;
 import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -146,7 +154,8 @@ public class PartnerVisitImporter {
         }
         encounter.setChiefComplaint(clean(text(e, "CHIEF_COMPLAINT")));
         encounter.setHistoryOfPresentIllness(clean(text(e, "HISTORY_OF_PRESENT_ILLNESS")));
-        encounter.setPhysicalExaminationSummery(clean(text(e, "PHYSICAL_EXAMINATION")));
+        encounter.setPhysicalExaminationSummery(firstNonNull(clean(text(e, "PHYSICAL_EXAMINATION")),
+                clean(text(e, "EXAM_ON_ADMISSION"))));
         encounter.setNotes(notes(e));
         encounter.setStartedBy(BY);
         encounter.setStartedDate(start);
@@ -169,6 +178,10 @@ public class PartnerVisitImporter {
         em.createQuery("delete from PatientDiagnosis d where d.encounterId = :id").setParameter("id", encounterId).executeUpdate();
         vitals(visit.path("vital_signs"), patient, encounterId, skipped);
         diagnoses(visit.path("diagnoses"), patient, encounterId, skipped);
+        bodyMeasurements(visit, patient, encounterId);
+        allergies(visit.path("allergies"), patientId, encounterId);
+        results(visit.path("results"), patientId, encounterId, skipped);
+        clinicalNotes(visit.path("clinical_notes"), patient, encounter);
         em.flush();
 
         String number = (String) em.createNativeQuery("select encounter_number from patient_encounters where id = :id")
@@ -260,6 +273,209 @@ public class PartnerVisitImporter {
         }
     }
 
+    /** Weight and height (vital signs reading, else the visit header): one record, updated when received again. */
+    private void bodyMeasurements(JsonNode visit, Patient patient, Long encounterId) {
+        BigDecimal weight = null;
+        BigDecimal height = null;
+        for (JsonNode v : iterable(visit.path("vital_signs"))) {
+            weight = firstNonNull(positive(v.get("WEIGHT")), weight);
+            height = firstNonNull(positive(v.get("HEIGHT")), height);
+        }
+        JsonNode e = visit.path("encounter");
+        weight = firstNonNull(weight, positive(e.get("ENCOUNTER_WEIGHT")), positive(e.get("PATIENT_WEIGHT")));
+        height = firstNonNull(height, positive(e.get("ENCOUNTER_HEIGHT")), positive(e.get("PATIENT_HEIGHT")));
+        if (weight == null || height == null) {
+            return;   // both are required in Ask
+        }
+        BodyMeasurements row = em.createQuery(
+                        "select b from BodyMeasurements b where b.encounterId = :id and b.isActive = true order by b.id",
+                        BodyMeasurements.class)
+                .setParameter("id", encounterId).getResultStream().findFirst().orElse(null);
+        if (row == null) {
+            row = new BodyMeasurements();
+            row.setPatient(patient);
+            row.setEncounterId(encounterId);
+            row.setIsActive(true);
+        }
+        row.setWeight(weight);
+        row.setHeight(height);
+        if (row.getId() == null) {
+            em.persist(row);
+        }
+    }
+
+    /**
+     * Allergies as named by the partner (no Ask allergen id): type + name. Received again: updated in order, those
+     * no longer sent are cancelled (their log keeps them, so they are never deleted).
+     */
+    private void allergies(JsonNode list, Long patientId, Long encounterId) {
+        List<PatientAllergies> existing = new ArrayList<>(em.createQuery(
+                        "select a from PatientAllergies a where a.encounterId = :id and a.status <> :cancelled order by a.id",
+                        PatientAllergies.class)
+                .setParameter("id", encounterId).setParameter("cancelled", PatientAllergyStatus.CANCELLED)
+                .getResultList());
+        int reused = 0;
+        for (JsonNode a : iterable(list)) {
+            String name = text(a, "ALLERGEN");
+            if (name == null) {
+                continue;
+            }
+            PatientAllergies row = reused < existing.size() ? existing.get(reused++) : new PatientAllergies();
+            row.setPatientId(patientId);
+            row.setEncounterId(encounterId);
+            row.setAllergenType(allergenType(text(a, "ALLERGY_TYPE")));
+            row.setAllergenName(cut(name, 255));
+            row.setNote(clean(text(a, "NOTE")));
+            row.setStatus(PatientAllergyStatus.ACTIVE);
+            row.setByPatient(false);
+            row.setOnsetDateUndefined(true);
+            row.setSourceOfInformation("Partner hospital");
+            if (row.getId() == null) {
+                em.persist(row);
+            }
+        }
+        for (PatientAllergies left : existing.subList(reused, existing.size())) {
+            left.setStatus(PatientAllergyStatus.CANCELLED);
+            left.setCancelledBy(BY);
+            left.setCancelledDate(Instant.now());
+            left.setCancellationReason("No longer in the partner's visit");
+        }
+    }
+
+    static AllergenTypes allergenType(String partnerType) {
+        String t = partnerType == null ? "" : partnerType.toLowerCase(Locale.ROOT);
+        if (t.contains("drug") || t.contains("medic")) return AllergenTypes.MEDICATION;
+        if (t.contains("food")) return AllergenTypes.FOOD;
+        if (t.contains("environment")) return AllergenTypes.ENVIRONMENTAL_FACTOR;
+        if (t.contains("insect")) return AllergenTypes.INSECT_STING;
+        if (t.contains("animal")) return AllergenTypes.ANIMAL;
+        if (t.contains("material")) return AllergenTypes.MATERIAL;
+        if (t.contains("chemical")) return AllergenTypes.CHEMICALS;
+        return AllergenTypes.OTHER;
+    }
+
+    /**
+     * Results as external results (Ask's own tables for results done elsewhere): laboratory lines -> external lab
+     * results, radiology -> external radiology reports. Received again: replaced.
+     */
+    private void results(JsonNode list, Long patientId, Long encounterId, List<String> skipped) {
+        em.createQuery("delete from ExternalLabResult r where r.encounterId = :id").setParameter("id", encounterId).executeUpdate();
+        em.createQuery("delete from ExternalRadiologyReport r where r.encounterId = :id").setParameter("id", encounterId).executeUpdate();
+        for (JsonNode r : iterable(list)) {
+            String type = text(r, "ORDER_TYPE");
+            String test = text(r, "TEST_NAME");
+            java.time.LocalDate date = date(firstNonNull(text(r, "RESULT_DATETIME"), text(r, "APPROVE_DATETIME"), text(r, "ORDERED_AT")));
+            if (type != null && type.toLowerCase(Locale.ROOT).startsWith("radiolog")) {
+                String report = firstNonNull(meaningful(text(r, "TESTER_NOTES")), meaningful(text(r, "RADIOLOGY_OPINION")),
+                        meaningful(text(r, "RESULT_VALUE")));
+                ExternalRadiologyReport row = new ExternalRadiologyReport();
+                row.setPatientId(patientId);
+                row.setEncounterId(encounterId);
+                row.setTestName(cut(firstNonNull(test, text(r, "TEST_CODE"), "Radiology"), 255));
+                row.setReportDate(date);
+                row.setReport(report);
+                row.setPhysicianName(cut(text(r, "APPROVED_BY"), 255));
+                row.setTranslated(false);
+                em.persist(row);
+                continue;
+            }
+            String name = text(r, "RESULT_NAME");
+            String testName = name == null ? test : test == null || name.equalsIgnoreCase(test) ? name : name + " (" + test + ")";
+            if (testName == null) {
+                skipped.add("result without a test name");
+                continue;
+            }
+            ExternalLabResult row = new ExternalLabResult();
+            row.setPatientId(patientId);
+            row.setEncounterId(encounterId);
+            row.setTestName(cut(testName, 255));
+            row.setResultDate(date);
+            row.setResultValue(cut(text(r, "RESULT_VALUE"), 255));
+            row.setUnit(cut(text(r, "UNIT"), 50));
+            row.setNormalRangeValue(cut(text(r, "REFERENCE_RANGE"), 150));
+            row.setMarker(marker(text(r, "FLAG")));
+            row.setPhysicianName(cut(text(r, "APPROVED_BY"), 255));
+            row.setRawExtractedText(meaningful(text(r, "TESTER_NOTES")));
+            row.setTranslated(false);
+            em.persist(row);
+        }
+    }
+
+    static TestResultMarker marker(String flag) {
+        String f = flag == null ? "" : flag.trim().toUpperCase(Locale.ROOT);
+        if (f.isEmpty()) return null;
+        if (f.startsWith("N")) return TestResultMarker.NORMAL_MARKER;
+        if (f.contains("CRIT") || f.contains("PANIC")) {
+            return f.contains("L") && !f.contains("H") ? TestResultMarker.CRITICAL_LOWER : TestResultMarker.CRITICAL_UPPER;
+        }
+        if (f.startsWith("H") || f.contains("HIGH")) return TestResultMarker.UPPER_LIMIT;
+        if (f.startsWith("L") || f.contains("LOW")) return TestResultMarker.LOWER_LIMIT;
+        if (f.startsWith("A")) return TestResultMarker.ABNORMAL_MARKER;
+        return TestResultMarker.UNKNOWN;
+    }
+
+    /**
+     * Clinical notes as progress notes. Received again: updated in order; those no longer sent are cancelled (their
+     * log keeps them, so they are never deleted).
+     */
+    private void clinicalNotes(JsonNode list, Patient patient, PatientEncounter encounter) {
+        List<ProgressNote> existing = new ArrayList<>(em.createQuery(
+                        "select n from ProgressNote n where n.encounter.id = :id and n.cancelledDate is null order by n.id",
+                        ProgressNote.class)
+                .setParameter("id", encounter.getId()).getResultList());
+        int reused = 0;
+        for (JsonNode n : iterable(list)) {
+            String text = noteText(n);
+            if (text == null) {
+                continue;
+            }
+            ProgressNote row = reused < existing.size() ? existing.get(reused++) : new ProgressNote();
+            row.setPatient(patient);
+            row.setEncounter(encounter);
+            row.setNoteText(text);
+            if (row.getId() == null) {
+                em.persist(row);
+            }
+        }
+        for (ProgressNote left : existing.subList(reused, existing.size())) {
+            left.setCancelledBy(BY);
+            left.setCancelledDate(Instant.now());
+            left.setCancellationReason("No longer in the partner's visit");
+        }
+    }
+
+    /** "<type> - <author, specialty> - <time>" then the note, its exam and its plan. */
+    static String noteText(JsonNode n) {
+        String body = clean(text(n, "NOTE_TEXT"));
+        String exam = clean(text(n, "O_PHYSICAL_EXAM"));
+        String plan = clean(text(n, "P_PLAN"));
+        if (body == null && exam == null && plan == null) {
+            return null;
+        }
+        StringBuilder b = new StringBuilder("[Partner hospital]");
+        b.append(suffix(" ", clean(text(n, "NOTE_TYPE"))));
+        b.append(suffix(" - ", text(n, "AUTHOR"))).append(suffix(", ", text(n, "AUTHOR_SPECIALTY")));
+        b.append(suffix(" - ", text(n, "NOTE_DATETIME")));
+        if (body != null) b.append("\n").append(body);
+        if (exam != null) b.append("\nExam: ").append(exam);
+        if (plan != null) b.append("\nPlan: ").append(plan);
+        return b.toString();
+    }
+
+    /** "0", "" and the like carry nothing. */
+    private static String meaningful(String s) {
+        return s == null || s.isBlank() || s.trim().equals("0") ? null : s.trim();
+    }
+
+    private static String cut(String s, int max) {
+        return s == null || s.length() <= max ? s : s.substring(0, max);
+    }
+
+    private java.time.LocalDate date(String value) {
+        Instant at = time(value);
+        return at == null ? null : LocalDateTime.ofInstant(at, ZoneId.of(properties.getInboundTimeZone())).toLocalDate();
+    }
+
     /** The Ask ICD diagnosis of a code: the code itself, else its nearest parent code Ask has (G90.521 -> G90.52 ...). */
     Long icd(String code) {
         if (code == null) {
@@ -321,6 +537,7 @@ public class PartnerVisitImporter {
         b.append(suffix(": ", text(e, "FACILITY"))).append(suffix(", ", text(e, "DEPARTMENT")));
         b.append(suffix(". Physician: ", text(e, "ATTENDING_PHYSICIAN")));
         b.append(suffix(". Partner status: ", text(e, "ENCOUNTER_STATUS")));
+        b.append(suffix(". Condition: ", clean(text(e, "PATIENT_CONDITION"))));
         b.append(suffix(". Notes: ", clean(text(e, "ENCOUNTER_MEDICAL_NOTES"))));
         b.append(suffix(". Recommendation: ", clean(text(e, "RECOMMENDATION"))));
         return b.toString();
