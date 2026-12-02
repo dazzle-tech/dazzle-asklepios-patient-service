@@ -72,6 +72,14 @@ application:
   integration:
     partner:
       visit-record: ${PARTNER_VISIT_RECORD:true}
+      # visits received from the partner become closed Ask visits; demo department ids
+      inbound-create-visits: ${PARTNER_INBOUND_CREATE_VISITS:true}
+      inbound-default-department-id: ${PARTNER_INBOUND_DEFAULT_DEPARTMENT_ID:3}   # Family Medicine
+      inbound-departments:
+        "[emergency department]": 2   # Urgent Care
+        "[emergency]": 2
+        "[general clinic]": 3   # Family Medicine
+        "[dental clinic]": 7   # Dental Clinics
 
   # Demo: no Nami point-of-sale terminals (127.0.0.1:9 goes nowhere; an empty url breaks the clients)
   pos:

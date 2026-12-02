@@ -1,0 +1,205 @@
+package com.dazzle.asklepios.integration.partner;
+
+import com.dazzle.asklepios.domain.Appointment;
+import com.dazzle.asklepios.domain.Patient;
+import com.dazzle.asklepios.domain.PatientDiagnosis;
+import com.dazzle.asklepios.domain.PatientEncounter;
+import com.dazzle.asklepios.domain.VitalSigns;
+import com.dazzle.asklepios.domain.enumeration.AppointmentStatus;
+import com.dazzle.asklepios.domain.enumeration.DiagnosisType;
+import com.dazzle.asklepios.domain.enumeration.EncounterBillingStatus;
+import com.dazzle.asklepios.domain.enumeration.EncounterType;
+import com.dazzle.asklepios.domain.enumeration.TemplateType;
+import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.Query;
+import jakarta.persistence.TypedQuery;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class PartnerVisitImporterTest {
+
+    private final EntityManager em = mock(EntityManager.class);
+    private final PartnerProperties properties = new PartnerProperties();
+    private final PartnerVisitImporter importer = new PartnerVisitImporter(em, properties, new ObjectMapper());
+    private final List<Object> persisted = new ArrayList<>();
+    private PatientEncounter existing;
+    /** ICD codes Ask has, with their ids. */
+    private final Map<String, Long> icd = Map.of("J02.9", 4166L, "G90.5", 777L);
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() {
+        properties.setInboundDepartments(Map.of("emergency department", 2L));
+        properties.setInboundDefaultDepartmentId(3L);
+        when(em.getReference(eq(Patient.class), any())).thenAnswer(i -> {
+            Patient p = new Patient();
+            p.setId(i.getArgument(1));
+            return p;
+        });
+        long[] ids = {100};
+        doAnswer(i -> {
+            Object o = i.getArgument(0);
+            persisted.add(o);
+            if (o instanceof PatientEncounter e) e.setId(ids[0]++);
+            if (o instanceof Appointment a) a.setId(ids[0]++);
+            return null;
+        }).when(em).persist(any());
+
+        TypedQuery<PatientEncounter> byPartnerId = mock(TypedQuery.class);
+        when(em.createQuery(anyString(), eq(PatientEncounter.class))).thenReturn(byPartnerId);
+        when(byPartnerId.setParameter(anyString(), any())).thenReturn(byPartnerId);
+        when(byPartnerId.getResultStream()).thenAnswer(i -> Stream.ofNullable(existing));
+
+        Query delete = mock(Query.class);
+        when(em.createQuery(anyString())).thenReturn(delete);
+        when(delete.setParameter(anyString(), any())).thenReturn(delete);
+
+        when(em.createNativeQuery(anyString())).thenAnswer(i -> {
+            String sql = i.getArgument(0);
+            Query q = mock(Query.class);
+            Object[] param = new Object[1];
+            when(q.setParameter(anyString(), any())).thenAnswer(p -> {
+                param[0] = p.getArgument(1);
+                return q;
+            });
+            if (sql.contains("from icd_diagnosis")) {
+                when(q.getResultList()).thenAnswer(r -> icd.containsKey(param[0]) ? List.of(icd.get(param[0])) : List.of());
+            } else if (sql.contains("to_regclass")) {
+                when(q.getSingleResult()).thenReturn(null);   // no HL7 schema here
+            } else if (sql.contains("from department")) {
+                when(q.getResultList()).thenAnswer(r -> "general clinic".equals(param[0]) ? List.of(5L) : List.of());
+            } else {
+                when(q.getSingleResult()).thenReturn("E00255");
+            }
+            return q;
+        });
+    }
+
+    private static String visit(String type, String department, String end, String vitals, String diagnoses) {
+        return """
+                {"encounter": {"ENCOUNTER_ID": "E08732", "PATIENT_ID": "1000002662", "ENCOUNTER_TYPE": "%s",
+                  "DEPARTMENT": "%s", "FACILITY": "General Hospital", "ESI_FINAL": 5,
+                  "ENCOUNTER_DATE_TIME": "2026-12-01T16:00:51.403", "ENCOUNTER_START_TIME": "2026-12-01T16:05:15.590",
+                  "ENCOUNTER_END_TIME": %s, "CHIEF_COMPLAINT": "Sore throat", "ENCOUNTER_STATUS": "Open"},
+                 "vital_signs": [%s], "diagnoses": [%s]}
+                """.formatted(type, department, end, vitals, diagnoses);
+    }
+
+    private <T> List<T> of(Class<T> type) {
+        return persisted.stream().filter(type::isInstance).map(type::cast).toList();
+    }
+
+    @Test
+    void makesAClosedVisitWithAPastAppointment() throws Exception {
+        PartnerVisitImporter.Imported done = importer.importVisit("E08731", 1251L, visit("Outpatient", "GENERAL CLINIC",
+                "\"2026-12-01T16:35:00\"",
+                "{\"TEMPERATURE\": \"37\", \"BP_SYSTOLIC\": 150.0, \"BP_DIASTOLIC\": 100.0, \"PULSE\": \"60.00\", "
+                        + "\"RESPIRATORY_RATE\": \"0.00\", \"SPO2\": 100.0, \"RECORDED_BY\": \"Nurse\"}",
+                "{\"ICD_CODE\": \"J02.9\"}"));
+
+        assertThat(done.encounterNumber()).isEqualTo("E00255");
+        assertThat(done.skipped()).isEmpty();
+
+        Appointment a = of(Appointment.class).get(0);
+        assertThat(a.getStatus()).isEqualTo(AppointmentStatus.COMPLETED);
+        assertThat(a.getResourceType()).isEqualTo(TemplateType.DEPARTMENT);
+        assertThat(a.getDepartmentId()).isEqualTo(5L);   // found by name
+        assertThat(a.getStartDatetime()).isEqualTo(Instant.parse("2026-12-01T13:05:15.590Z"));   // Riyadh time
+        assertThat(a.getEndDatetime()).isEqualTo(Instant.parse("2026-12-01T13:35:00Z"));
+
+        PatientEncounter e = of(PatientEncounter.class).get(0);
+        assertThat(e.getSource()).isEqualTo("PARTNER");
+        assertThat(e.getPartnerEncounterId()).isEqualTo("E08731");
+        assertThat(e.getEncounterType()).isEqualTo(EncounterType.CLINIC);
+        assertThat(e.getStatus()).isEqualTo(TreatmentStatus.COMPLETED);
+        assertThat(e.getBillingStatus()).isEqualTo(EncounterBillingStatus.FINANCIALLY_CLOSED);
+        assertThat(e.getEncounterDate()).isEqualTo(LocalDate.of(2026, 12, 1));
+        assertThat(e.getEncounterTime()).isEqualTo(LocalTime.of(16, 5, 15, 590_000_000));
+        assertThat(e.getChiefComplaint()).isEqualTo("Sore throat");
+        assertThat(e.getAppointment()).isSameAs(a);
+
+        VitalSigns v = of(VitalSigns.class).get(0);
+        assertThat(v.getBloodPressureSystolic()).isEqualTo(150);
+        assertThat(v.getTemperature()).isEqualByComparingTo(new BigDecimal("37"));
+        assertThat(v.getHeartRate()).isEqualTo(60);
+        assertThat(v.getRespiratoryRate()).isZero();   // not measured: 0, as Ask saves it
+        assertThat(v.getEncounterId()).isEqualTo(e.getId());
+
+        PatientDiagnosis d = of(PatientDiagnosis.class).get(0);
+        assertThat(d.getDiagnosisId()).isEqualTo(4166L);
+        assertThat(d.getType()).isEqualTo(DiagnosisType.PRIMARY);
+    }
+
+    @Test
+    void emergencyIsDischargedAndWhatAskCannotTakeIsListed() throws Exception {
+        PartnerVisitImporter.Imported done = importer.importVisit("E08732", 1248L, visit("Emergency",
+                "Emergency Department", "null",
+                "{\"TEMPERATURE\": \"37\", \"PULSE\": \"\", \"SPO2\": 100.0}",
+                "{\"ICD_CODE\": \"G90.521\"}, {\"ICD_CODE\": \"Z99.99\"}"));
+
+        PatientEncounter e = of(PatientEncounter.class).get(0);
+        assertThat(e.getEncounterType()).isEqualTo(EncounterType.EMERGENCY);
+        assertThat(e.getStatus()).isEqualTo(TreatmentStatus.DISCHARGED);
+        assertThat(e.getDischargeType()).isNotNull();
+        assertThat(e.getDischargeAt()).isNotNull();
+        assertThat(e.getDepartmentId()).isEqualTo(2L);   // mapped
+        Appointment a = of(Appointment.class).get(0);
+        assertThat(a.getEndDatetime()).isEqualTo(a.getStartDatetime().plus(PartnerVisitImporter.DEFAULT_LENGTH));
+        assertThat(of(VitalSigns.class)).isEmpty();   // no blood pressure
+        assertThat(of(PatientDiagnosis.class)).extracting(PatientDiagnosis::getDiagnosisId).containsExactly(777L);   // G90.5
+        assertThat(done.skipped()).containsExactly("vital_signs[1]: no blood pressure or temperature",
+                "diagnosis Z99.99: ICD code not in Ask");
+    }
+
+    @Test
+    void receivedAgainUpdatesTheSameVisit() throws Exception {
+        Appointment a = new Appointment();
+        a.setId(7L);
+        existing = new PatientEncounter();
+        existing.setId(9L);
+        existing.setAppointment(a);
+
+        importer.importVisit("E08731", 1251L, visit("Outpatient", "GENERAL CLINIC", "null", "", ""));
+
+        assertThat(persisted).isEmpty();   // nothing new: the visit and its appointment are updated
+        assertThat(existing.getStatus()).isEqualTo(TreatmentStatus.COMPLETED);
+        assertThat(a.getStatus()).isEqualTo(AppointmentStatus.COMPLETED);
+    }
+
+    @Test
+    void cannotBeMadeWithoutPatientOrDepartment() {
+        assertThatThrownBy(() -> importer.importVisit("E1", null, visit("Outpatient", "X", "null", "", "")))
+                .hasMessageContaining("patient");
+        properties.setInboundDefaultDepartmentId(null);
+        assertThatThrownBy(() -> importer.importVisit("E1", 1251L, visit("Outpatient", "Unknown ward", "null", "", "")))
+                .hasMessageContaining("Unknown ward");
+    }
+
+    @Test
+    void partnerValues() {
+        assertThat(PartnerVisitImporter.type("Emergency")).isEqualTo(EncounterType.EMERGENCY);
+        assertThat(PartnerVisitImporter.type("Inpatient")).isEqualTo(EncounterType.INPATIENT);
+        assertThat(PartnerVisitImporter.type("Outpatient")).isEqualTo(EncounterType.CLINIC);
+        assertThat(PartnerVisitImporter.type(null)).isEqualTo(EncounterType.CLINIC);
+    }
+}
