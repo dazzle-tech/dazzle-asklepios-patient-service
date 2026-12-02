@@ -170,7 +170,7 @@ public class ClaimSettlementGroupService {
                 );
             }
         }
-        claimSettlementMembershipService.assertNotInActiveSettlement(invoiceIds);
+        claimSettlementMembershipService.assertNotInActiveSettlement(invoiceIds, request.claimType());
 
         ClaimSettlement settlement = ClaimSettlement.builder()
                 .settlementNo(claimSettlementNumberService.allocateSettlementNo())
@@ -192,6 +192,7 @@ public class ClaimSettlementGroupService {
                 lines.add(ClaimSettlementInvoice.builder()
                         .settlementId(settlement.getId())
                         .financialDocumentId(invoiceId)
+                        .claimType(settlement.getClaimType())
                         .membershipStatus(ClaimSettlementMembershipStatus.ACTIVE)
                         .build());
             }

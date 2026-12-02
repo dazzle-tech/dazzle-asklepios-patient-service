@@ -12,6 +12,7 @@ import com.dazzle.asklepios.integration.zatca.config.ZatcaProperties;
 import com.dazzle.asklepios.integration.zatca.domain.enumeration.ZatcaVatCategory;
 import com.dazzle.asklepios.integration.zatca.dto.ZatcaInvoiceLineTax;
 import com.dazzle.asklepios.integration.zatca.dto.ZatcaInvoiceRequest;
+import com.dazzle.asklepios.integration.zatca.repository.ZatcaSubmissionRepository;
 import com.dazzle.asklepios.repository.BillingPricingSnapshotRepository;
 import com.dazzle.asklepios.repository.ClaimItemRepository;
 import com.dazzle.asklepios.repository.FinancialDocumentItemRepository;
@@ -26,6 +27,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -54,6 +56,23 @@ public class ZatcaClaimInvoiceBuilder {
     private final InsurancePayerCompanyService insurancePayerCompanyService;
     private final BillingPricingSnapshotRepository billingPricingSnapshotRepository;
     private final TaxClient taxClient;
+    private final ZatcaSubmissionRepository zatcaSubmissionRepository;
+
+    /**
+     * The invoice number sent to ZATCA. An invoice claimed under more than one claim type is invoiced once per
+     * claim: the invoice number stays with the first claim sent, and another claim type adds its code.
+     */
+    private String docNum(ClaimRequest claim) {
+        String number = financialDocumentRepository.findById(claim.getFinancialDocumentId())
+                .map(FinancialDocument::getDocumentNumber)
+                .orElse(null);
+        if (number == null || claim.getClaimType() == null) {
+            return number;
+        }
+        boolean takenByAnotherClaim = zatcaSubmissionRepository.existsByFinancialDocumentIdAndDocNumAndClaimRequestIdNot(
+                claim.getFinancialDocumentId(), number, claim.getId());
+        return takenByAnotherClaim ? number + "-" + claim.getClaimType().waseelCode().toUpperCase(Locale.ROOT) : number;
+    }
 
     /** @param claim a settled claim */
     public ZatcaInvoiceRequest build(ClaimRequest claim) {
@@ -69,9 +88,7 @@ public class ZatcaClaimInvoiceBuilder {
         return new ZatcaInvoiceRequest(
                 settings.eInvoiceType(),
                 claim.getSettledAt().toString(),
-                financialDocumentRepository.findById(claim.getFinancialDocumentId())
-                        .map(FinancialDocument::getDocumentNumber)
-                        .orElse(null),
+                docNum(claim),
                 total(lines, ZatcaInvoiceRequest.InvoiceLine::lineTotal).add(taxSum),
                 settings.docType(),
                 taxSum,

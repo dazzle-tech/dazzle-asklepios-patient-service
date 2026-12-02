@@ -14,4 +14,10 @@ public interface ZatcaSubmissionRepository extends JpaRepository<ZatcaSubmission
     Optional<ZatcaSubmission> findFirstByClaimRequestIdOrderByIdDesc(Long claimRequestId);
 
     List<ZatcaSubmission> findByClaimRequestIdIn(Collection<Long> claimRequestIds);
+
+    boolean existsByFinancialDocumentIdAndDocNumAndClaimRequestIdNot(
+            Long financialDocumentId,
+            String docNum,
+            Long claimRequestId
+    );
 }

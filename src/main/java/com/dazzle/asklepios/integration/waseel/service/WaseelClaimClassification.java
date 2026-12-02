@@ -1,22 +1,57 @@
 package com.dazzle.asklepios.integration.waseel.service;
 
+import com.dazzle.asklepios.domain.ClaimItem;
+import com.dazzle.asklepios.domain.ClaimRequest;
+import com.dazzle.asklepios.domain.FinancialDocumentItem;
 import com.dazzle.asklepios.domain.PatientServiceAndProduct;
 import com.dazzle.asklepios.domain.enumeration.BillingItemTypes;
 import com.dazzle.asklepios.domain.enumeration.EncounterType;
 import com.dazzle.asklepios.domain.enumeration.ServiceSource;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimSubType;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimStatus;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
+import com.dazzle.asklepios.repository.ClaimItemRepository;
+import com.dazzle.asklepios.repository.ClaimRequestRepository;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 /**
- * Splits invoice lines into Waseel claim types:
- * dental procedures → Dental, medications → Pharmacy, everything else → Professional.
+ * Splits invoice lines into Waseel claim types: dental procedures → Dental, medications → Pharmacy,
+ * everything else → Professional. A dental visit is claimed as one Dental (oral) claim: its services, imaging and
+ * laboratory lines go with the dental procedures, as Waseel allows these service types on a dental claim
+ * (GapSheet, sheet "ServiceTypesForClaimTypes"). Other procedures stay Professional, which a dental claim does not
+ * accept.
  */
 @Component
+@RequiredArgsConstructor
 public class WaseelClaimClassification {
 
-    public WaseelClaimType classify(PatientServiceAndProduct product) {
+    /** Lines of a dental visit that Waseel accepts on the dental claim besides the dental procedures. */
+    private static final Set<BillingItemTypes> DENTAL_VISIT_TYPES = Set.of(
+            BillingItemTypes.SERVICE,
+            BillingItemTypes.RADIOLOGY,
+            BillingItemTypes.LABORATORY,
+            BillingItemTypes.PATHOLOGY
+    );
+
+    private static final List<ClaimStatus> OPEN_CLAIM_STATUSES = List.of(
+            ClaimStatus.SUBMITTING,
+            ClaimStatus.SUBMITTED,
+            ClaimStatus.ACCEPTED
+    );
+
+    private final ClaimRequestRepository claimRequestRepository;
+    private final ClaimItemRepository claimItemRepository;
+
+    public WaseelClaimType classify(PatientServiceAndProduct product, boolean dentalVisit) {
         if (product == null) {
             return WaseelClaimType.PROFESSIONAL;
         }
@@ -26,14 +61,72 @@ public class WaseelClaimClassification {
         if (product.getServiceSource() == ServiceSource.DENTAL_PROCEDURE) {
             return WaseelClaimType.DENTAL;
         }
+        if (dentalVisit && DENTAL_VISIT_TYPES.contains(product.getBillingItemType())) {
+            return WaseelClaimType.DENTAL;
+        }
         return WaseelClaimType.PROFESSIONAL;
     }
 
-    public boolean isClaimableForType(PatientServiceAndProduct product, WaseelClaimType claimType) {
+    public boolean isClaimableForType(PatientServiceAndProduct product, WaseelClaimType claimType, boolean dentalVisit) {
         if (product == null || product.isUncoveredCashItem() || claimType == null) {
             return false;
         }
-        return classify(product) == claimType;
+        return classify(product, dentalVisit) == claimType;
+    }
+
+    /**
+     * The lines of one invoice claimed under this claim type. A line already in an open claim of another type
+     * (for example a consultation sent as Professional before dental visits were claimed as one) is left there,
+     * so no line is claimed twice.
+     */
+    public List<FinancialDocumentItem> claimableItems(
+            Long invoiceId,
+            List<FinancialDocumentItem> invoiceItems,
+            Map<Long, PatientServiceAndProduct> productsById,
+            WaseelClaimType claimType
+    ) {
+        List<PatientServiceAndProduct> products = invoiceItems.stream()
+                .map(item -> product(item, productsById))
+                .filter(Objects::nonNull)
+                .toList();
+        boolean dentalVisit = isDentalVisit(products);
+        Set<Long> claimedElsewhere = linesInOpenClaimsOfOtherTypes(invoiceId, claimType);
+        return invoiceItems.stream()
+                .filter(item -> !claimedElsewhere.contains(item.getId()))
+                .filter(item -> isClaimableForType(product(item, productsById), claimType, dentalVisit))
+                .toList();
+    }
+
+    /** An invoice with a dental procedure is a dental visit. */
+    public boolean isDentalVisit(Collection<PatientServiceAndProduct> products) {
+        return products.stream()
+                .filter(Objects::nonNull)
+                .anyMatch(product -> product.getServiceSource() == ServiceSource.DENTAL_PROCEDURE);
+    }
+
+    private Set<Long> linesInOpenClaimsOfOtherTypes(Long invoiceId, WaseelClaimType claimType) {
+        if (invoiceId == null) {
+            return Set.of();
+        }
+        List<Long> claimIds = claimRequestRepository.findByFinancialDocumentIdIn(List.of(invoiceId)).stream()
+                .filter(claim -> claim.getClaimType() != null && claim.getClaimType() != claimType)
+                .filter(claim -> OPEN_CLAIM_STATUSES.contains(claim.getStatus()))
+                .map(ClaimRequest::getId)
+                .toList();
+        if (claimIds.isEmpty()) {
+            return Set.of();
+        }
+        return claimItemRepository.findByClaimRequestIdIn(claimIds).stream()
+                .map(ClaimItem::getFinancialDocumentItemId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
+    private static PatientServiceAndProduct product(
+            FinancialDocumentItem item,
+            Map<Long, PatientServiceAndProduct> productsById
+    ) {
+        return item.getPatientServiceProductId() == null ? null : productsById.get(item.getPatientServiceProductId());
     }
 
     public boolean matchesEncounter(

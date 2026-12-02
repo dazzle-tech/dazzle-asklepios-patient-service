@@ -39,6 +39,7 @@ import com.dazzle.asklepios.integration.waseel.service.mapper.ApprovalSubscriber
 import com.dazzle.asklepios.integration.waseel.service.mapper.ApprovalSupportingInfoMapper;
 import com.dazzle.asklepios.integration.waseel.service.mapper.DentalAttachmentSupportingInfoMapper;
 import com.dazzle.asklepios.repository.ClaimEncounterCopyRepository;
+import com.dazzle.asklepios.repository.ClaimRequestRepository;
 import com.dazzle.asklepios.repository.ClaimEncounterDiagnosisRepository;
 import com.dazzle.asklepios.repository.BillingChargeLineRepository;
 import com.dazzle.asklepios.repository.BillingPaymentRepository;
@@ -65,6 +66,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -89,6 +91,7 @@ public class ClaimRequestBuilderService {
     private final EligibilityRequestResolverService eligibilityRequestResolverService;
 
     private final PatientEncounterRepository encounterRepository;
+    private final ClaimRequestRepository claimRequestRepository;
     private final PatientDiagnosisRepository patientDiagnosisRepository;
     private final ClaimEncounterCopyRepository claimEncounterCopyRepository;
     private final ClaimEncounterDiagnosisRepository claimEncounterDiagnosisRepository;
@@ -194,14 +197,12 @@ public class ClaimRequestBuilderService {
                         LinkedHashMap::new
                 ));
 
-        List<FinancialDocumentItem> invoiceItems = allInvoiceItems.stream()
-                .filter(item -> waseelClaimClassification.isClaimableForType(
-                        item.getPatientServiceProductId() == null
-                                ? null
-                                : productById.get(item.getPatientServiceProductId()),
-                        claimType
-                ))
-                .toList();
+        List<FinancialDocumentItem> invoiceItems = waseelClaimClassification.claimableItems(
+                insuranceInvoice.getId(),
+                allInvoiceItems,
+                productById,
+                claimType
+        );
 
         if (invoiceItems.isEmpty()) {
             throw new BadRequestAlertException(
@@ -458,7 +459,7 @@ public class ClaimRequestBuilderService {
         List<String> preAuthRefNos = collectPreAuthRefNos(preAuths, primaryPreAuth);
 
         String episodeId = preAuthInfo.episodeId();
-        String provClaimNo = buildProvClaimNo(episodeId, encounter, insuranceInvoice);
+        String provClaimNo = buildProvClaimNo(episodeId, encounter, insuranceInvoice, claimType);
         String uploadName = buildUploadName(encounter, insuranceInvoice);
 
         String patientFileNumber = resolvePatientFileNumber(encounter, snapshot);
@@ -863,13 +864,21 @@ public class ClaimRequestBuilderService {
                 || preAuth.getApprovalResponseId() != null;
     }
 
+    /**
+     * Waseel matches claims by provider claim number, so every claim type of one invoice needs its own number:
+     * the invoice's claim reference stays with the first claim type that used it, and another type adds its code.
+     */
     private String buildProvClaimNo(
             String episodeId,
             PatientEncounter encounter,
-            FinancialDocument invoice
+            FinancialDocument invoice,
+            WaseelClaimType claimType
     ) {
         if (invoice.getClaimReference() != null && !invoice.getClaimReference().isBlank()) {
-            return invoice.getClaimReference();
+            String reference = invoice.getClaimReference();
+            boolean takenByAnotherType = claimRequestRepository
+                    .existsByFinancialDocumentIdAndProvClaimNoAndClaimTypeNot(invoice.getId(), reference, claimType);
+            return takenByAnotherType ? reference + "-" + claimType.waseelCode().toUpperCase(Locale.ROOT) : reference;
         }
         String episode = episodeId == null || episodeId.isBlank()
                 ? resolveEpisodeId(encounter)

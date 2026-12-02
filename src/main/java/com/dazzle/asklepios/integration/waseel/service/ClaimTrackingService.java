@@ -10,6 +10,7 @@ import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingCriteria;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingItemResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimTrackingResponse;
 import com.dazzle.asklepios.integration.waseel.dto.claim.ClaimValidationError;
+import com.dazzle.asklepios.integration.zatca.config.ZatcaProperties;
 import com.dazzle.asklepios.integration.zatca.domain.ZatcaSubmission;
 import com.dazzle.asklepios.integration.zatca.domain.enumeration.ZatcaSubmissionStatus;
 import com.dazzle.asklepios.integration.zatca.repository.ZatcaSubmissionRepository;
@@ -47,6 +48,7 @@ public class ClaimTrackingService {
     private final ZatcaSubmissionRepository zatcaSubmissionRepository;
     private final ClaimAccountPermission claimAccountPermission;
     private final ZatcaFacilityLicense zatcaFacilityLicense;
+    private final ZatcaProperties zatcaProperties;
     private final ObjectMapper objectMapper;
 
     public Page<ClaimTrackingResponse> findAll(Pageable pageable) {
@@ -207,8 +209,8 @@ public class ClaimTrackingService {
                 accountStatus == null ? null : accountStatus.label(),
                 accountStatus != null,
                 zatcaLicensed,
-                zatcaLicensed && e.getSettledAt() != null,
-                zatcaLicensed && userCanSettle && ClaimAccountSettlementRules.canSendToZatca(accountStatus),
+                zatcaOpen(zatcaLicensed) && e.getSettledAt() != null,
+                zatcaOpen(zatcaLicensed) && userCanSettle && ClaimAccountSettlementRules.canSendToZatca(accountStatus),
                 e.getSettledAt(),
                 e.getSettledBy(),
                 e.getSettledPatientDebt(),
@@ -218,6 +220,11 @@ public class ClaimTrackingService {
                 readValidationErrors(e.getValidationErrorsJson()),
                 resolveStatusDescription(e)
         );
+    }
+
+    /** ZATCA actions open only once ZATCA is switched on (zatca.enabled) and the claim's facility holds a license. */
+    private boolean zatcaOpen(boolean zatcaLicensed) {
+        return zatcaProperties.enabled() && zatcaLicensed;
     }
 
     /** The unapproved amounts the hospital chose to carry when the claim account was settled. */

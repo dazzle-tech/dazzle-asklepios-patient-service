@@ -1,6 +1,7 @@
 package com.dazzle.asklepios.domain;
 
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimSettlementMembershipStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -36,6 +37,11 @@ public class ClaimSettlementInvoice extends AbstractAuditingEntity<Long> impleme
 
     @Column(name = "financial_document_id", nullable = false)
     private Long financialDocumentId;
+
+    /** The statement's claim type: an invoice is held by one statement per claim type. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "claim_type", length = 50)
+    private WaseelClaimType claimType;
 
     @Column(name = "claim_request_id")
     private Long claimRequestId;

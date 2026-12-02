@@ -2,6 +2,7 @@ package com.dazzle.asklepios.repository;
 
 import com.dazzle.asklepios.domain.ClaimSettlementInvoice;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimSettlementMembershipStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -19,13 +20,15 @@ public interface ClaimSettlementInvoiceRepository extends JpaRepository<ClaimSet
 
     List<ClaimSettlementInvoice> findBySettlementIdIn(Collection<Long> settlementIds);
 
-    List<ClaimSettlementInvoice> findByFinancialDocumentIdInAndMembershipStatus(
+    List<ClaimSettlementInvoice> findByFinancialDocumentIdInAndClaimTypeAndMembershipStatus(
             Collection<Long> financialDocumentIds,
+            WaseelClaimType claimType,
             ClaimSettlementMembershipStatus membershipStatus
     );
 
-    Optional<ClaimSettlementInvoice> findByFinancialDocumentIdAndMembershipStatus(
+    Optional<ClaimSettlementInvoice> findByFinancialDocumentIdAndClaimTypeAndMembershipStatus(
             Long financialDocumentId,
+            WaseelClaimType claimType,
             ClaimSettlementMembershipStatus membershipStatus
     );
 
@@ -40,7 +43,7 @@ public interface ClaimSettlementInvoiceRepository extends JpaRepository<ClaimSet
     );
 
     /**
-     * Attaches a new claim to the invoice's active statement line.
+     * Attaches a new claim to the invoice's active statement line of the claim's type.
      * A line already linked to another claim is left unchanged.
      */
     @Modifying(flushAutomatically = true)
@@ -48,11 +51,13 @@ public interface ClaimSettlementInvoiceRepository extends JpaRepository<ClaimSet
             UPDATE ClaimSettlementInvoice line
                SET line.claimRequestId = :claimId
              WHERE line.financialDocumentId = :documentId
+               AND line.claimType = :claimType
                AND line.membershipStatus = :status
                AND (line.claimRequestId IS NULL OR line.claimRequestId = :claimId)
             """)
     int bindClaim(
             @Param("documentId") Long documentId,
+            @Param("claimType") WaseelClaimType claimType,
             @Param("claimId") Long claimId,
             @Param("status") ClaimSettlementMembershipStatus status
     );

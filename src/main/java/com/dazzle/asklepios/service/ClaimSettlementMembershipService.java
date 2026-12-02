@@ -6,6 +6,7 @@ import com.dazzle.asklepios.domain.ClaimSettlementInvoice;
 import com.dazzle.asklepios.domain.FinancialDocument;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimSettlementLogAction;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.ClaimSettlementMembershipStatus;
+import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 import com.dazzle.asklepios.repository.ClaimRequestRepository;
 import com.dazzle.asklepios.repository.ClaimSettlementInvoiceRepository;
 import com.dazzle.asklepios.repository.ClaimSettlementRepository;
@@ -89,26 +90,27 @@ public class ClaimSettlementMembershipService {
         }
     }
 
+    /** Invoices already held by an active statement of this claim type. */
     @Transactional(readOnly = true)
-    public Set<Long> activeDocumentIds(Collection<Long> documentIds) {
+    public Set<Long> activeDocumentIds(Collection<Long> documentIds, WaseelClaimType claimType) {
         if (!tablesReady() || documentIds == null || documentIds.isEmpty()) {
             return Set.of();
         }
 
         return claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdInAndMembershipStatus(documentIds, ACTIVE)
+                .findByFinancialDocumentIdInAndClaimTypeAndMembershipStatus(documentIds, claimType, ACTIVE)
                 .stream()
                 .map(ClaimSettlementInvoice::getFinancialDocumentId)
                 .collect(Collectors.toSet());
     }
 
-    public void assertNotInActiveSettlement(Collection<Long> documentIds) {
+    public void assertNotInActiveSettlement(Collection<Long> documentIds, WaseelClaimType claimType) {
         if (!tablesReady() || documentIds == null || documentIds.isEmpty()) {
             return;
         }
 
         List<ClaimSettlementInvoice> lines = claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdInAndMembershipStatus(documentIds, ACTIVE);
+                .findByFinancialDocumentIdInAndClaimTypeAndMembershipStatus(documentIds, claimType, ACTIVE);
         if (lines.isEmpty()) {
             return;
         }
@@ -138,12 +140,12 @@ public class ClaimSettlementMembershipService {
 
         int updated = claimSettlementInvoiceRepository.bindClaim(
                 claim.getFinancialDocumentId(),
+                claim.getClaimType(),
                 claim.getId(),
                 ACTIVE
         );
         if (updated > 0) {
-            claimSettlementInvoiceRepository
-                    .findByFinancialDocumentIdAndMembershipStatus(claim.getFinancialDocumentId(), ACTIVE)
+            activeLine(claim.getFinancialDocumentId(), claim.getClaimType())
                     .ifPresent(line -> claimSettlementLogService.record(
                             line,
                             claim,
@@ -153,14 +155,12 @@ public class ClaimSettlementMembershipService {
             return;
         }
 
-        boolean blocked = claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdAndMembershipStatus(claim.getFinancialDocumentId(), ACTIVE)
-                .isPresent();
+        boolean blocked = activeLine(claim.getFinancialDocumentId(), claim.getClaimType()).isPresent();
         if (blocked) {
             throw new BadRequestAlertException(
                     "Invoice " + invoiceLabel(claim.getFinancialDocumentId())
                             + " already has a claim under statement "
-                            + settlementLabelForDocument(claim.getFinancialDocumentId())
+                            + settlementLabelForDocument(claim.getFinancialDocumentId(), claim.getClaimType())
                             + ".",
                     ENTITY_NAME,
                     "settlement.alreadyLinked"
@@ -180,8 +180,7 @@ public class ClaimSettlementMembershipService {
             return false;
         }
 
-        Optional<ClaimSettlementInvoice> active = claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdAndMembershipStatus(claim.getFinancialDocumentId(), ACTIVE)
+        Optional<ClaimSettlementInvoice> active = activeLine(claim.getFinancialDocumentId(), claim.getClaimType())
                 .filter(line -> ownsLine(line, claim));
         if (active.isPresent()) {
             ClaimSettlementInvoice line = active.get();
@@ -220,8 +219,7 @@ public class ClaimSettlementMembershipService {
             return;
         }
 
-        claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdAndMembershipStatus(claim.getFinancialDocumentId(), ACTIVE)
+        activeLine(claim.getFinancialDocumentId(), claim.getClaimType())
                 .filter(line -> claim.getId().equals(line.getClaimRequestId()))
                 .ifPresent(line -> releaseLine(line, claim, reason));
     }
@@ -256,8 +254,7 @@ public class ClaimSettlementMembershipService {
             return false;
         }
 
-        return claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdAndMembershipStatus(claim.getFinancialDocumentId(), ACTIVE)
+        return activeLine(claim.getFinancialDocumentId(), claim.getClaimType())
                 .filter(line -> line.getClaimRequestId() == null
                         || line.getClaimRequestId().equals(claim.getId()))
                 .isPresent();
@@ -329,9 +326,7 @@ public class ClaimSettlementMembershipService {
     }
 
     private boolean restoreIfStillFree(ClaimSettlementInvoice line, ClaimRequest claim) {
-        boolean taken = claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdAndMembershipStatus(line.getFinancialDocumentId(), ACTIVE)
-                .isPresent();
+        boolean taken = activeLine(line.getFinancialDocumentId(), line.getClaimType()).isPresent();
         if (taken) {
             return false;
         }
@@ -420,11 +415,16 @@ public class ClaimSettlementMembershipService {
                 .orElse(String.valueOf(settlementId));
     }
 
-    private String settlementLabelForDocument(Long documentId) {
-        return claimSettlementInvoiceRepository
-                .findByFinancialDocumentIdAndMembershipStatus(documentId, ACTIVE)
+    private String settlementLabelForDocument(Long documentId, WaseelClaimType claimType) {
+        return activeLine(documentId, claimType)
                 .map(line -> settlementLabel(line.getSettlementId()))
                 .orElse("the current statement");
+    }
+
+    /** The invoice's active statement line for this claim type. */
+    private Optional<ClaimSettlementInvoice> activeLine(Long documentId, WaseelClaimType claimType) {
+        return claimSettlementInvoiceRepository
+                .findByFinancialDocumentIdAndClaimTypeAndMembershipStatus(documentId, claimType, ACTIVE);
     }
 
     private String failureReason(ClaimRequest claim) {

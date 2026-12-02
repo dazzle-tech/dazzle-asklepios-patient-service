@@ -26,7 +26,13 @@ public interface ClaimRequestRepository
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<ClaimRequest> findWithLockById(Long id);
 
-    boolean existsByFinancialDocumentIdAndSettledAtIsNotNull(Long financialDocumentId);
+    boolean existsByFinancialDocumentIdAndClaimTypeAndSettledAtIsNotNull(Long financialDocumentId, WaseelClaimType claimType);
+
+    boolean existsByFinancialDocumentIdAndProvClaimNoAndClaimTypeNot(
+            Long financialDocumentId,
+            String provClaimNo,
+            WaseelClaimType claimType
+    );
 
     List<ClaimRequest> findByUploadName(String uploadName);
 
@@ -37,6 +43,11 @@ public interface ClaimRequestRepository
     List<ClaimRequest> findByEncounterIdIn(Collection<Long> encounterIds);
 
     Optional<ClaimRequest> findFirstByFinancialDocumentIdOrderByIdDesc(Long financialDocumentId);
+
+    Optional<ClaimRequest> findFirstByFinancialDocumentIdAndClaimTypeOrderByIdDesc(
+            Long financialDocumentId,
+            WaseelClaimType claimType
+    );
 
     List<ClaimRequest> findByFinancialDocumentIdIn(Collection<Long> financialDocumentIds);
 
