@@ -104,4 +104,41 @@ class PartnerInboundVisitServiceTest {
         assertThat(noVisit.body()).containsEntry("success", false).containsEntry("encounterId", "V");
         assertThat(rows).isEmpty();
     }
+
+    private static String sampleFile() throws Exception {
+        try (var in = PartnerInboundVisitServiceTest.class.getResourceAsStream("/partner/partner-visit-sample.json")) {
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void takesThePartnersVisitFileAsItIsAndReadsTheIdsFromIt() throws Exception {
+        String file = sampleFile();
+
+        PartnerInboundVisitService.Answer a = service.receive(file);
+
+        assertThat(a.status()).isEqualTo(200);
+        assertThat(a.body()).containsEntry("encounterId", "E90001").containsEntry("version", 1);
+        PartnerInboundVisit row = rows.get("E90001");
+        assertThat(row.getPartnerPatientId()).isEqualTo("1000009999");
+        assertThat(row.getPatientId()).isNull();   // not linked in Ask
+        assertThat(new ObjectMapper().readTree(row.getPayload())).isEqualTo(new ObjectMapper().readTree(file));
+    }
+
+    @Test
+    void askPatientIdFromTheFileNameOrQueryWins() throws Exception {
+        PartnerInboundVisitService.Answer a = service.receive(sampleFile(), null, null, "1251");
+
+        assertThat(a.body()).containsEntry("patientId", 1251L);
+        assertThat(rows.get("E90001").getPatientId()).isEqualTo(1251L);
+    }
+
+    @Test
+    void idsGivenBesideTheBodyAreUsed() {
+        PartnerInboundVisitService.Answer a =
+                service.receive("{\"encounter\":{\"STATUS\":\"Open\"}}", "E5", "1000002663", null);
+
+        assertThat(a.status()).isEqualTo(200);
+        assertThat(rows.get("E5").getPatientId()).isEqualTo(1251L);
+    }
 }

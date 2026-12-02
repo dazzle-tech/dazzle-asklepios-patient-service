@@ -21,16 +21,18 @@ import java.util.regex.Pattern;
 /**
  * Visits the partner hospital system sends to Ask. The format of the visit itself is not agreed yet, so it is kept
  * exactly as received; turning it into an Ask visit comes later.
+ * Two ways to send it to {@code POST /api/patient/integration/partner/visits} (X-Api-Key: PARTNER_INBOUND_API_KEY):
  * <pre>
- *   POST /api/patient/integration/partner/visits      (X-Api-Key: PARTNER_INBOUND_API_KEY)
- *   {
- *     "encounterId": "V-1001",          the visit id in the partner system (required)
- *     "patientId": "1000002663",        the partner's patient id, the Ask id, or "askId_partnerId" (required)
- *     "visit": { ... }                  the visit JSON, any shape (required; "json" is accepted too)
- *   }
+ *   1. the partner's visit file as it is: the ids are read from it
+ *      { "encounter": { "ENCOUNTER_ID": "E08732", "PATIENT_ID": "1000002662", ... }, "diagnoses": [...], ... }
+ *
+ *   2. wrapped:
+ *      { "encounterId": "E08732", "patientId": "1000002662", "visit": { ... } }     ("json" instead of "visit" works too)
  * </pre>
- * The same encounterId sent again replaces the kept JSON (version + 1). The Ask patient is found from the partner id
- * (patient_partner_link), the Ask id, or "askId_partnerId"; an unknown patient is still kept, with no Ask patient.
+ * Either way the ids may also come as query parameters ({@code ?encounterId=&patientId=&askPatientId=}).
+ * {@code askPatientId} is Ask's patient id (the first part of the agreed file name); without it the Ask patient is
+ * found from the partner id (patient_partner_link), "askId_partnerId", or an Ask id. An unknown patient is still kept.
+ * The same encounterId sent again replaces the kept JSON (version + 1).
  */
 @Service
 public class PartnerInboundVisitService {
@@ -58,6 +60,11 @@ public class PartnerInboundVisitService {
     public record Answer(int status, Map<String, Object> body) {}
 
     public Answer receive(String body) {
+        return receive(body, null, null, null);
+    }
+
+    /** The body, plus ids given as query parameters (any may be null). */
+    public Answer receive(String body, String encounterIdParam, String patientIdParam, String askPatientIdParam) {
         if (body == null || body.isBlank()) {
             return error(400, null, "Empty body.");
         }
@@ -73,20 +80,30 @@ public class PartnerInboundVisitService {
         if (root == null || !root.isObject()) {
             return error(400, null, "Body must be a JSON object.");
         }
-        String encounterId = firstText(root, "encounterId", "encounter_id");
-        String patientId = firstText(root, "patientId", "patient_id");
-        JsonNode visit = root.hasNonNull("visit") ? root.get("visit") : root.get("json");
+        JsonNode wrapped = root.hasNonNull("visit") ? root.get("visit") : root.get("json");
+        // not wrapped: the body is the visit file itself
+        JsonNode visit = wrapped != null ? wrapped : root;
+        JsonNode header = visit.isObject() ? visit.path("encounter") : null;
+        String encounterId = firstNonNull(clean(encounterIdParam), firstText(root, "encounterId", "encounter_id"),
+                firstText(header, "ENCOUNTER_ID", "encounterId", "encounter_id"));
+        String patientId = firstNonNull(clean(patientIdParam), firstText(root, "patientId", "patient_id"),
+                firstText(header, "PATIENT_ID", "patientId", "patient_id"));
+        String askIdGiven = firstNonNull(clean(askPatientIdParam), firstText(root, "askPatientId"));
         if (encounterId == null || patientId == null) {
-            return error(400, encounterId, "encounterId and patientId are required.");
+            return error(400, encounterId, "encounterId and patientId are required "
+                    + "(encounter.ENCOUNTER_ID and encounter.PATIENT_ID in the visit, or given beside it).");
         }
         if (encounterId.length() > 100 || patientId.length() > 100) {
             return error(400, encounterId, "encounterId and patientId must be at most 100 characters.");
         }
-        if (visit == null || visit.isNull() || !(visit.isObject() || visit.isArray())) {
-            return error(400, encounterId, "visit (the visit JSON) is required.");
+        if (visit.isNull() || !(visit.isObject() || visit.isArray())
+                || (wrapped == null && !root.path("encounter").isObject())) {
+            return error(400, encounterId, "The visit JSON is required: the visit file itself (with its \"encounter\") "
+                    + "or wrapped in \"visit\".");
         }
 
-        Long askPatientId = askPatient(patientId);
+        Long askPatientId = askIdGiven != null && askIdGiven.matches("\\d{1,18}")
+                && patients.existsById(Long.valueOf(askIdGiven)) ? Long.valueOf(askIdGiven) : askPatient(patientId);
         String payload = visit.toString();
         PartnerInboundVisit saved;
         try {
@@ -158,7 +175,23 @@ public class PartnerInboundVisitService {
         return new Answer(status, b);
     }
 
+    private static String firstNonNull(String... values) {
+        for (String v : values) {
+            if (v != null) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private static String clean(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+
     private static String firstText(JsonNode node, String... fields) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
         for (String f : fields) {
             JsonNode v = node.get(f);
             if (v != null && !v.isNull() && !v.isContainerNode()) {

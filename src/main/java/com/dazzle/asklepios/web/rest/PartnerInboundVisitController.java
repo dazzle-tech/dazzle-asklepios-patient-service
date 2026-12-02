@@ -43,8 +43,11 @@ public class PartnerInboundVisitController {
     }
 
     @PostMapping(value = PartnerInboundKeyFilter.VISITS_PATH, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<Map<String, Object>> receive(@RequestBody(required = false) String body) {
-        PartnerInboundVisitService.Answer answer = service.receive(body);
+    public ResponseEntity<Map<String, Object>> receive(@RequestBody(required = false) String body,
+                                                       @RequestParam(required = false) String encounterId,
+                                                       @RequestParam(required = false) String patientId,
+                                                       @RequestParam(required = false) String askPatientId) {
+        PartnerInboundVisitService.Answer answer = service.receive(body, encounterId, patientId, askPatientId);
         return ResponseEntity.status(answer.status()).body(answer.body());
     }
 
