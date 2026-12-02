@@ -12,6 +12,7 @@ import com.dazzle.asklepios.client.setup.dto.ICDDiagnosisDTO;
 import com.dazzle.asklepios.client.setup.dto.PractitionerDTO;
 import com.dazzle.asklepios.domain.AdditionalMeasurements;
 import com.dazzle.asklepios.domain.ApLovValue;
+import com.dazzle.asklepios.domain.PatientAllergiesActiveIngredient;
 import com.dazzle.asklepios.domain.BodyMeasurements;
 import com.dazzle.asklepios.domain.ChiefComplain;
 import com.dazzle.asklepios.domain.Consultation;
@@ -188,7 +189,9 @@ public class EncounterExportBuilder {
             new Child("dentalCharts", "progressNotes", DentalChartProgressNote.class, "chartId"),
             new Child("dentalTreatmentPlans", "sessions", DentalTreatmentSession.class, "treatmentPlan.id"),
             new Child("dialysisSessions", "flowReadings", DialysisFlowReading.class, "dialysisSessionId"),
-            new Child("dialysisSessions", "medications", DialysisMedication.class, "dialysisSessionId"));
+            new Child("dialysisSessions", "medications", DialysisMedication.class, "dialysisSessionId"),
+            // the medicines a medication allergy is to
+            new Child("allergies", "activeIngredients", PatientAllergiesActiveIngredient.class, "patientAllergy.id"));
 
     /** The patient's history as it stands when the visit is exported (not tied to one visit). */
     private static final Map<String, Class<?>> HISTORY = new LinkedHashMap<>();
@@ -210,11 +213,12 @@ public class EncounterExportBuilder {
     private final PractitionerClient practitioners;
     private final DiagnosticTestClient diagnosticTests;
     private final ICDTreeClient icd;
+    private final SetupNames setupNames;
 
     public EncounterExportBuilder(EntityManager em, PatientPartnerLinkRepository links, ApLovValueRepository lovValues,
                                   FacilityClient facilities, DepartmentClient departments,
                                   PractitionerClient practitioners, DiagnosticTestClient diagnosticTests,
-                                  ICDTreeClient icd) {
+                                  ICDTreeClient icd, SetupNames setupNames) {
         this.em = em;
         this.links = links;
         this.lovValues = lovValues;
@@ -223,6 +227,7 @@ public class EncounterExportBuilder {
         this.practitioners = practitioners;
         this.diagnosticTests = diagnosticTests;
         this.icd = icd;
+        this.setupNames = setupNames;
     }
 
     public Map<String, Object> build(Long encounterId) {
@@ -257,6 +262,7 @@ public class EncounterExportBuilder {
                 : rows(type, "e.patient.id = :id", patientId, flattener)));
         message.put("patientHistory", history);
 
+        setupNames.addNames(message);   // medicine and allergen names beside their ids
         resolveLovs(message);
         return message;
     }
