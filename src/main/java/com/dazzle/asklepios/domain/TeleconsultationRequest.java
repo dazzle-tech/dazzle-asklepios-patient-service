@@ -48,6 +48,9 @@ public class TeleconsultationRequest extends AbstractAuditingEntity<Long> {
     @Column(name = "status", nullable = false, length = 20)
     private TeleconsultationRequestStatus status = TeleconsultationRequestStatus.REQUESTED;
 
+    @Column(name = "appointment_id")
+    private Long appointmentId;
+
     @Column(name = "encounter_id")
     private Long encounterId;
 

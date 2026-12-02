@@ -25,7 +25,7 @@ import com.dazzle.asklepios.repository.TeleconsultationCallLogRepository;
 import com.dazzle.asklepios.repository.TeleconsultationRequestRepository;
 import com.dazzle.asklepios.security.AuthoritiesConstants;
 import com.dazzle.asklepios.security.SecurityUtils;
-import com.dazzle.asklepios.service.dto.patientEncounter.PatientEncounterCreateDTO;
+import com.dazzle.asklepios.service.dto.appointment.AppointmentCancelDTO;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationProgressNoteDTO;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationReasonDTO;
 import com.dazzle.asklepios.service.dto.teleconsultation.TeleconsultationRequestCreateDTO;
@@ -37,8 +37,6 @@ import com.dazzle.asklepios.web.rest.vm.teleconsultation.TeleconsultationCallLog
 import com.dazzle.asklepios.web.rest.vm.teleconsultation.TeleconsultationRequestVM;
 import jakarta.persistence.criteria.Predicate;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -60,11 +58,17 @@ public class TeleconsultationRequestService {
 
     private static final String ENTITY = "teleconsultationRequest";
     private static final int DEFAULT_DURATION_MINUTES = 15;
+    private static final List<TeleconsultationRequestStatus> OPEN_STATUSES = List.of(
+            TeleconsultationRequestStatus.REQUESTED,
+            TeleconsultationRequestStatus.ACCEPTED,
+            TeleconsultationRequestStatus.IN_CALL
+    );
 
     private final TeleconsultationRequestRepository requestRepository;
     private final TeleconsultationCallLogRepository callLogRepository;
     private final PatientRepository patientRepository;
     private final AppointmentRepository appointmentRepository;
+    private final AppointmentService appointmentService;
     private final PatientEncounterRepository patientEncounterRepository;
     private final PatientEncounterService patientEncounterService;
     private final FacilityClient facilityClient;
@@ -89,7 +93,19 @@ public class TeleconsultationRequestService {
                     "department.facilityMismatch"
             );
         }
+        if (requestRepository.existsByPatient_IdAndDepartmentIdAndStatusIn(
+                patient.getId(),
+                department.id(),
+                OPEN_STATUSES
+        )) {
+            throw new BadRequestAlertException(
+                    "An open teleconsultation request already exists for this patient and department",
+                    ENTITY,
+                    "request.alreadyOpen"
+            );
+        }
 
+        Appointment appointment = createAndConfirmAppointment(patient, department, dto);
         TeleconsultationRequest request = new TeleconsultationRequest();
         request.setPatient(patient);
         request.setFacilityId(dto.facilityId());
@@ -97,6 +113,7 @@ public class TeleconsultationRequestService {
         request.setChiefComplaint(dto.chiefComplaint().trim());
         request.setPriority(dto.priority() == null ? TeleconsultationPriority.NORMAL : dto.priority());
         request.setStatus(TeleconsultationRequestStatus.REQUESTED);
+        request.setAppointmentId(appointment.getId());
         request.setRequestedAt(Instant.now());
         request.setRequestedBy(currentUsername());
         TeleconsultationRequest saved = requestRepository.save(request);
@@ -135,6 +152,13 @@ public class TeleconsultationRequestService {
     public TeleconsultationRequestVM accept(Long id) {
         TeleconsultationRequest request = require(id);
         requireStatus(request, TeleconsultationRequestStatus.REQUESTED, "Accept is allowed only for a requested teleconsultation");
+        if (request.getAppointmentId() == null) {
+            throw new BadRequestAlertException(
+                    "Teleconsultation appointment is missing",
+                    ENTITY,
+                    "appointment.required"
+            );
+        }
         DepartmentDTO department = requireTeleconsultationDepartment(request.getDepartmentId());
         if (department.encounterType() == null) {
             throw new BadRequestAlertException(
@@ -144,55 +168,15 @@ public class TeleconsultationRequestService {
             );
         }
 
-        int durationMinutes = department.defaultDurationMinutes() != null && department.defaultDurationMinutes() > 0
-                ? department.defaultDurationMinutes()
-                : DEFAULT_DURATION_MINUTES;
-        Instant start = Instant.now();
-        EncounterPriority priority = request.getPriority() == TeleconsultationPriority.URGENT
-                ? EncounterPriority.URGENT
-                : EncounterPriority.NORMAL;
-
-        Appointment appointment = new Appointment();
-        appointment.setFacilityId(request.getFacilityId());
-        appointment.setDepartmentId(department.id());
-        appointment.setResourceType(TemplateType.DEPARTMENT);
-        appointment.setResourceId(department.id());
-        appointment.setPatient(request.getPatient());
-        appointment.setStartDatetime(start);
-        appointment.setEndDatetime(start.plusSeconds(durationMinutes * 60L));
-        appointment.setBookingMode(BookingMode.QUICK);
-        appointment.setStatus(AppointmentStatus.CHECKED_IN);
-        appointment.setPriority(priority);
-        appointment.setRequireConfirmation(false);
-        appointment.setRequirePractitioner(false);
-        appointment.setDeferred(false);
-        appointment.setService(EncounterReason.VIRTUAL_VISIT);
-        appointment.setCapacityIndex(1);
-        appointment.setNote(request.getChiefComplaint());
-        appointment.setReason(request.getChiefComplaint());
-        Appointment savedAppointment = appointmentRepository.save(appointment);
-
-        PatientEncounter encounter = patientEncounterService.create(new PatientEncounterCreateDTO(
-                request.getPatient().getId(),
-                request.getFacilityId(),
-                department.id(),
-                null,
-                savedAppointment.getId(),
-                department.encounterType(),
-                EncounterReason.VIRTUAL_VISIT,
-                null,
-                priority,
-                "TELECONSULTATION",
-                null,
-                null,
-                null,
-                request.getChiefComplaint(),
-                LocalDate.now(),
-                LocalTime.now(),
-                TreatmentStatus.NEW,
-                request.getChiefComplaint()
-        ));
-
+        appointmentService.checkIn(request.getAppointmentId());
+        PatientEncounter encounter = patientEncounterRepository.findByAppointment_Id(request.getAppointmentId());
+        if (encounter == null) {
+            throw new NotFoundAlertException(
+                    "Visit not found for teleconsultation appointment " + request.getAppointmentId(),
+                    ENTITY,
+                    "encounter.notfound"
+            );
+        }
         if (!Boolean.TRUE.equals(department.requireBilling())
                 && encounter.getStatus() == TreatmentStatus.PENDING_PAYMENT) {
             encounter.setStatus(TreatmentStatus.NEW);
@@ -203,12 +187,15 @@ public class TeleconsultationRequestService {
         request.setStatus(TeleconsultationRequestStatus.ACCEPTED);
         request.setAcceptedAt(Instant.now());
         request.setAcceptedBy(currentUsername());
-        return toVm(requestRepository.save(request));
+        TeleconsultationRequest saved = requestRepository.save(request);
+        notifyRequestAccepted(saved, department, saved.getPatient());
+        return toVm(saved);
     }
 
     public TeleconsultationRequestVM reject(Long id, TeleconsultationReasonDTO dto) {
         TeleconsultationRequest request = require(id);
         requireStatus(request, TeleconsultationRequestStatus.REQUESTED, "Reject is allowed only before a visit is created");
+        cancelRequestAppointment(request, dto.reason().trim());
         request.setStatus(TeleconsultationRequestStatus.REJECTED);
         request.setRejectedAt(Instant.now());
         request.setRejectedBy(currentUsername());
@@ -226,6 +213,7 @@ public class TeleconsultationRequestService {
             );
         }
         patientEncounterService.cancelEncounter(request.getEncounterId(), dto.reason().trim());
+        markAppointmentCancelled(request.getAppointmentId(), dto.reason().trim());
         request.setStatus(TeleconsultationRequestStatus.CANCELLED);
         request.setCancelledAt(Instant.now());
         request.setCancelledBy(currentUsername());
@@ -263,7 +251,9 @@ public class TeleconsultationRequestService {
         request.setStatus(TeleconsultationRequestStatus.IN_CALL);
         request.setCallStartedAt(now);
         request.setCallStartedBy(username);
-        return toVm(requestRepository.save(request));
+        TeleconsultationRequest saved = requestRepository.save(request);
+        notifyCallStarted(saved, saved.getPatient());
+        return toVm(saved);
     }
 
     public TeleconsultationRequestVM endCall(Long id) {
@@ -319,21 +309,81 @@ public class TeleconsultationRequestService {
             DepartmentDTO department,
             Patient patient
     ) {
+        boolean staffCaller = isStaffCaller();
+        String login = staffCaller ? SecurityUtils.getCurrentUserLogin().orElse(null) : null;
+        sendTeleconsultationNotification(
+                request,
+                department,
+                patient,
+                NotificationCode.TELECONSULTATION_REQUEST_CREATED,
+                login,
+                staffCaller ? request.getRequestedBy() : null,
+                !staffCaller
+        );
+    }
+
+    private void notifyRequestAccepted(
+            TeleconsultationRequest request,
+            DepartmentDTO department,
+            Patient patient
+    ) {
+        sendTeleconsultationNotification(
+                request,
+                department,
+                patient,
+                NotificationCode.TELECONSULTATION_REQUEST_ACCEPTED,
+                SecurityUtils.getCurrentUserLogin().orElse(null),
+                null,
+                false
+        );
+    }
+
+    private void notifyCallStarted(TeleconsultationRequest request, Patient patient) {
+        DepartmentDTO department = null;
         try {
-            boolean staffCaller = isStaffCaller();
-            String login = staffCaller ? SecurityUtils.getCurrentUserLogin().orElse(null) : null;
+            if (request.getDepartmentId() != null) {
+                department = departmentHelper.getDepartment(request.getDepartmentId());
+            }
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Department lookup failed for teleconsultation call started. requestId={}, error={}",
+                    request != null ? request.getId() : null,
+                    e.getMessage()
+            );
+        }
+        sendTeleconsultationNotification(
+                request,
+                department,
+                patient,
+                NotificationCode.TELECONSULTATION_CALL_STARTED,
+                SecurityUtils.getCurrentUserLogin().orElse(null),
+                null,
+                false
+        );
+    }
+
+    private void sendTeleconsultationNotification(
+            TeleconsultationRequest request,
+            DepartmentDTO department,
+            Patient patient,
+            NotificationCode code,
+            String login,
+            String createdByLogin,
+            boolean scheduleStyleRecipients
+    ) {
+        try {
             Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule =
                     notificationHelper.resolveRecipients(
                             request.getDepartmentId(),
                             login,
-                            staffCaller ? request.getRequestedBy() : null,
+                            createdByLogin,
                             patient,
                             null,
-                            !staffCaller
+                            scheduleStyleRecipients
                     );
             notificationHelper.sendNotification(
                     request.getFacilityId(),
-                    NotificationCode.TELECONSULTATION_REQUEST_CREATED,
+                    code,
                     recipientsByRule,
                     requestNotificationData(request, department, patient),
                     "TELECONSULTATION_REQUEST",
@@ -341,8 +391,9 @@ public class TeleconsultationRequestService {
             );
         } catch (Exception e) {
             log.warn(
-                    "[NOTIFICATION] Failed to send teleconsultation request notification. requestId={}, error={}",
+                    "[NOTIFICATION] Failed to send teleconsultation notification. requestId={}, code={}, error={}",
                     request != null ? request.getId() : null,
+                    code,
                     e.getMessage()
             );
         }
@@ -374,7 +425,78 @@ public class TeleconsultationRequestService {
         data.put("chief_complaint", request.getChiefComplaint() == null ? "" : request.getChiefComplaint());
         data.put("priority", request.getPriority() == TeleconsultationPriority.URGENT ? "Urgent" : "Normal");
         data.put("request_id", request.getId());
+        data.put("encounter_id", request.getEncounterId());
         return data;
+    }
+
+    private Appointment createAndConfirmAppointment(
+            Patient patient,
+            DepartmentDTO department,
+            TeleconsultationRequestCreateDTO dto
+    ) {
+        int durationMinutes = department.defaultDurationMinutes() != null && department.defaultDurationMinutes() > 0
+                ? department.defaultDurationMinutes()
+                : DEFAULT_DURATION_MINUTES;
+        Instant start = Instant.now();
+        EncounterPriority priority = dto.priority() == TeleconsultationPriority.URGENT
+                ? EncounterPriority.URGENT
+                : EncounterPriority.NORMAL;
+
+        Appointment appointment = new Appointment();
+        appointment.setFacilityId(dto.facilityId());
+        appointment.setDepartmentId(department.id());
+        appointment.setResourceType(TemplateType.DEPARTMENT);
+        appointment.setResourceId(department.id());
+        appointment.setPatient(patient);
+        appointment.setStartDatetime(start);
+        appointment.setEndDatetime(start.plusSeconds(durationMinutes * 60L));
+        appointment.setBookingMode(BookingMode.QUICK);
+        appointment.setStatus(AppointmentStatus.BOOKED);
+        appointment.setPriority(priority);
+        appointment.setRequireConfirmation(true);
+        appointment.setRequirePractitioner(false);
+        appointment.setDeferred(false);
+        appointment.setService(EncounterReason.VIRTUAL_VISIT);
+        appointment.setOriginType("TELECONSULTATION");
+        appointment.setCapacityIndex(1);
+        appointment.setNote(dto.chiefComplaint().trim());
+        appointment.setReason(dto.chiefComplaint().trim());
+        Appointment saved = appointmentRepository.save(appointment);
+        return appointmentService.confirm(saved.getId());
+    }
+
+    private void cancelRequestAppointment(TeleconsultationRequest request, String reason) {
+        if (request.getAppointmentId() == null) {
+            return;
+        }
+        Appointment appointment = appointmentRepository.findById(request.getAppointmentId()).orElse(null);
+        if (appointment == null || appointment.getStatus() == AppointmentStatus.CANCELLED) {
+            return;
+        }
+        if (appointment.getStatus() == AppointmentStatus.CONFIRMED) {
+            appointmentService.undoConfirm(appointment.getId());
+        }
+        Appointment refreshed = appointmentRepository.findById(request.getAppointmentId()).orElse(null);
+        if (refreshed != null && refreshed.getStatus() == AppointmentStatus.BOOKED) {
+            appointmentService.cancel(new AppointmentCancelDTO(request.getAppointmentId(), reason));
+            return;
+        }
+        markAppointmentCancelled(request.getAppointmentId(), reason);
+    }
+
+    private void markAppointmentCancelled(Long appointmentId, String reason) {
+        if (appointmentId == null) {
+            return;
+        }
+        appointmentRepository.findById(appointmentId).ifPresent(appointment -> {
+            if (appointment.getStatus() == AppointmentStatus.CANCELLED) {
+                return;
+            }
+            appointment.setStatus(AppointmentStatus.CANCELLED);
+            appointment.setCancelReason(reason);
+            appointment.setCancelledBy(currentUsername());
+            appointmentRepository.save(appointment);
+        });
     }
 
     private Long defaultTeleconsultationDepartmentId(Long facilityId) {
