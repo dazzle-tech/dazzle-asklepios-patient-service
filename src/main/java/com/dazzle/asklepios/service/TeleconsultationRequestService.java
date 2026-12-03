@@ -216,12 +216,57 @@ public class TeleconsultationRequestService {
                     "cancel.notAllowed"
             );
         }
-        patientEncounterService.cancelEncounter(request.getEncounterId(), dto.reason().trim());
-        markAppointmentCancelled(request.getAppointmentId(), dto.reason().trim());
+        return cancelAcceptedRequest(request, dto.reason().trim());
+    }
+
+    public TeleconsultationRequestVM cancelForAuthenticatedPatient(Long id, TeleconsultationReasonDTO dto) {
+        Patient patient = requireAuthenticatedPatient();
+        TeleconsultationRequest request = require(id);
+        if (request.getPatient() == null || !patient.getId().equals(request.getPatient().getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Teleconsultation request does not belong to the authenticated patient");
+        }
+        String reason = dto.reason().trim();
+        if (request.getStatus() == TeleconsultationRequestStatus.REQUESTED) {
+            cancelRequestAppointment(request, reason);
+            request.setStatus(TeleconsultationRequestStatus.CANCELLED);
+            request.setCancelledAt(Instant.now());
+            request.setCancelledBy(currentUsername());
+            request.setCancellationReason(reason);
+            return toVm(requestRepository.save(request));
+        }
+        if (request.getStatus() == TeleconsultationRequestStatus.ACCEPTED) {
+            return cancelAcceptedRequest(request, reason);
+        }
+        throw new BadRequestAlertException(
+                "Cancel is allowed only before the call starts",
+                ENTITY,
+                "cancel.notAllowed"
+        );
+    }
+
+    private TeleconsultationRequestVM cancelAcceptedRequest(TeleconsultationRequest request, String reason) {
+        if (request.getEncounterId() == null) {
+            throw new BadRequestAlertException(
+                    "Visit is required before cancelling an accepted teleconsultation",
+                    ENTITY,
+                    "encounter.required"
+            );
+        }
+        // Cancel the encounter first. If this fails, the request stays open.
+        PatientEncounter cancelledEncounter =
+                patientEncounterService.cancelEncounter(request.getEncounterId(), reason);
+        if (cancelledEncounter == null || cancelledEncounter.getStatus() != TreatmentStatus.CANCELLED) {
+            throw new BadRequestAlertException(
+                    "Failed to cancel the visit for this teleconsultation request",
+                    ENTITY,
+                    "encounter.cancelFailed"
+            );
+        }
+        markAppointmentCancelled(request.getAppointmentId(), reason);
         request.setStatus(TeleconsultationRequestStatus.CANCELLED);
         request.setCancelledAt(Instant.now());
         request.setCancelledBy(currentUsername());
-        request.setCancellationReason(dto.reason().trim());
+        request.setCancellationReason(reason);
         return toVm(requestRepository.save(request));
     }
 
