@@ -14,6 +14,7 @@ import com.dazzle.asklepios.service.dto.appointment.AppointmentSearchFilterMulti
 import com.dazzle.asklepios.service.dto.appointment.BulkAppointmentRescheduleDTO;
 import com.dazzle.asklepios.service.dto.appointment.BulkAppointmentTransferDTO;
 import com.dazzle.asklepios.service.dto.appointment.DiagnosticTestAppointmentRescheduleDTO;
+import com.dazzle.asklepios.service.dto.appointment.DiagnosticWalkInDTO;
 import com.dazzle.asklepios.web.rest.Helper.PaginationUtil;
 import com.dazzle.asklepios.web.rest.errors.BadRequestAlertException;
 import com.dazzle.asklepios.web.rest.vm.appointment.AppointmentDetailsVM;
@@ -24,6 +25,7 @@ import com.dazzle.asklepios.web.rest.vm.appointment.AppointmentTransferVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkAppointmentRescheduleResponseVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkAppointmentTransferResponseVM;
 import com.dazzle.asklepios.web.rest.vm.appointment.BulkReschedulePreviewVM;
+import com.dazzle.asklepios.web.rest.vm.appointment.DiagnosticWalkInVisitVM;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
@@ -155,6 +157,12 @@ public class AppointmentController {
             throw new BadRequestAlertException("Follow Up Encounter is require", "Appointment", "followUpEncounterId.invalid");
         }
         AppointmentQuickAppointmentResponseVM result = appointmentService.createQuickAppointment(appointmentDTO);
+        return ResponseEntity.status(HttpStatus.CREATED).body(result);
+    }
+
+    @PostMapping("/appointments/diagnostic-walk-in")
+    public ResponseEntity<List<DiagnosticWalkInVisitVM>> createDiagnosticWalkIn(@Valid @RequestBody DiagnosticWalkInDTO dto) {
+        List<DiagnosticWalkInVisitVM> result = appointmentService.createDiagnosticWalkIn(dto);
         return ResponseEntity.status(HttpStatus.CREATED).body(result);
     }
 

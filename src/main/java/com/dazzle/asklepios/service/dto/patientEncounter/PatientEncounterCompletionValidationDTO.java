@@ -5,6 +5,7 @@ import com.dazzle.asklepios.domain.enumeration.billing.BillingCoverageType;
 import java.io.Serializable;
 import java.util.List;
 
+
 public record PatientEncounterCompletionValidationDTO(
 
         Long encounterId,

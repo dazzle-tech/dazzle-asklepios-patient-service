@@ -44,6 +44,7 @@ public final class EligibilityContractRules {
     );
 
     private static final String COST_BENEFICIARY_CATEGORY = "cost beneficiary";
+    private static final String POLICY_COPAY_CODE = "copaypct";
 
     private EligibilityContractRules() {
     }
@@ -174,6 +175,25 @@ public final class EligibilityContractRules {
         return limitsFor(rules, scopeOf(line), visitNetwork(siteEligibility))
                 .stream()
                 .anyMatch(limit -> limit.limitType() == EligibilityLimitType.MAXIMUM_BENEFIT);
+    }
+
+    /**
+     * The most the patient pays in one visit: the maximum of the policy copay the payer returned as
+     * cost to beneficiary (copaypct / maxcopay). Empty when the payer returned none.
+     */
+    public static Optional<BigDecimal> visitCopaymentCap(List<InsuranceBenefitRule> rules) {
+        return contractRows(rules).stream()
+                .filter(EligibilityContractRules::isPolicyCopay)
+                .map(InsuranceBenefitRule::patientMaximumCopayment)
+                .filter(EligibilityContractRules::isPositive)
+                .findFirst();
+    }
+
+    /** The policy copay of the cost to beneficiary: its percent applies per line, its maximum per visit. */
+    public static boolean isPolicyCopay(InsuranceBenefitRule rule) {
+        return rule != null
+                && nullToEmpty(rule.benefitCategory()).toLowerCase(Locale.ROOT).startsWith(COST_BENEFICIARY_CATEGORY)
+                && POLICY_COPAY_CODE.equalsIgnoreCase(nullToEmpty(rule.itemCode()).trim());
     }
 
     /** The limits that apply to the line: those of its own scope, and the policy limits. */

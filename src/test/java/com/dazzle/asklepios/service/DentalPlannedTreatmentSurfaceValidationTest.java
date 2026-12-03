@@ -96,7 +96,7 @@ class DentalPlannedTreatmentSurfaceValidationTest {
     private void procedureConfiguredWith(List<String> relatedSurfaces) {
         when(procedureHelper.getProcedure(PROCEDURE_ID)).thenReturn(new ProcedureSetupDTO(
                 PROCEDURE_ID, "Filling", "97531-00-00", "DENTAL_PROCEDURE", true, null, null, null, null,
-                true, 1L, null, null, null, relatedSurfaces));
+                true, 1L, null, null, null, relatedSurfaces, false));
     }
 
     /** Runs a create and returns the validation key it fails with, or null if it got past validation. */

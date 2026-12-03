@@ -180,10 +180,10 @@ public class ApprovalItemMapper {
         // so once unit price and factor are fixed the sent net must follow the same formula.
         BigDecimal waseelNet = safeNet.signum() > 0
                 ? quantityValue
-                        .multiply(waseelUnitPrice)
-                        .multiply(factor)
-                        .add(safeTax)
-                        .setScale(2, RoundingMode.HALF_UP)
+                .multiply(waseelUnitPrice)
+                .multiply(factor)
+                .add(safeTax)
+                .setScale(2, RoundingMode.HALF_UP)
                 : safeNet;
 
         if (safePatientShare.signum() == 0 && safePayerShare.signum() == 0 && waseelNet.signum() > 0) {

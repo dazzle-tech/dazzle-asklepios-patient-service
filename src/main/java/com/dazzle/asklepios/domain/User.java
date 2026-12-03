@@ -95,4 +95,7 @@ public class User implements Serializable {
 
     @Column(name="can_collect_zero_payment")
     private boolean canCollectZeroPayment;
+
+    @Column(name="can_settle_claim_account")
+    private boolean canSettleClaimAccount;
 }
