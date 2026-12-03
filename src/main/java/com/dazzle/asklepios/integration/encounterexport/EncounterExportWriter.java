@@ -223,20 +223,27 @@ public class EncounterExportWriter {
     }
 
     private static String visitName(Map<String, Object> message, Long encounterId) {
-        if (message.get("encounter") instanceof Map<?, ?> e && e.get("encounterNumber") instanceof String n
-                && !n.isBlank()) {
-            return n;
-        }
-        return String.valueOf(encounterId);
+        return visitName(message.get("encounter") instanceof Map<?, ?> e && e.get("encounterNumber") instanceof String n
+                ? n : null, encounterId);
     }
 
-    /** {@code <askPatientId>#<partnerPatientId>#<encounterNumber>.json}, each part made safe. */
-    static String fileName(String askId, String partnerId, String visit) {
-        return safe(askId) + "#" + safe(partnerId) + "#" + safe(visit) + ".json";
+    /** The visit part of a file name: the encounter number, or the encounter id when it has no number. */
+    public static String visitName(String encounterNumber, Long encounterId) {
+        return encounterNumber != null && !encounterNumber.isBlank() ? encounterNumber : String.valueOf(encounterId);
+    }
+
+    /**
+     * {@code <askPatientId>#<partnerPatientId>#<encounterNumber>.json}, each part made safe. A visit of a patient the
+     * partner has not registered has no partner id: that part is left empty ({@code <askPatientId>##<visit>.json}),
+     * never filled with another id. This is the one naming rule for every writer of encounter files.
+     */
+    public static String fileName(String askId, String partnerId, String visit) {
+        return safe(askId) + "#" + (partnerId == null || partnerId.isBlank() ? "" : safe(partnerId)) + "#" + safe(visit)
+                + ".json";
     }
 
     /** Keeps letters, digits, '-' and '_' only, so a value can never leave the folder. */
-    static String safe(String name) {
+    public static String safe(String name) {
         return name.replaceAll("[^A-Za-z0-9_-]", "_");
     }
 }

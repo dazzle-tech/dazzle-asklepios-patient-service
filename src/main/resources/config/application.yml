@@ -283,3 +283,8 @@ application:
       default-facility-id: ${PARTNER_DEFAULT_FACILITY_ID:1}   # sent when a save has no logged-in facility (mobile app)
       visit-folder: ${PARTNER_VISIT_FOLDER:}   # shared patients folder for the visit JSON on closing; empty = off
       visit-retry-ms: ${PARTNER_VISIT_RETRY_MS:300000}   # visits waiting for their file are tried again this often
+    # Story: encounter export -> SOMALUS AI service (PatientStoryAgent) -> prepared JSON, kept under the SOMALUS patients folder.
+    story:
+      files-dir: "${PATIENTS_FILES_ROOT:C:\\Users\\SS\\Desktop\\Somalus-Workspace\\somalus-backend\\files\\patients}"   # local development default
+      ai-base-url: ${SOMALUS_AI_BASE_URL:http://localhost:8037}
+      ai-load-path: ${SOMALUS_AI_LOAD_PATH:/api/v1/patients/{askPatientId}/load}
