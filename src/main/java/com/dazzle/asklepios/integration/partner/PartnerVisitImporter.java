@@ -314,11 +314,14 @@ public class PartnerVisitImporter {
             return;
         }
         String treatment = indicationTreatment();
+        // no diagnosis of the visit is in Ask: the configured fallback code, so the prescriptions are not lost
+        boolean fallback = primaryIcd == null;
+        Long indication = fallback ? fallbackIcd() : primaryIcd;
         java.util.Map<String, PatientPrescription> headers = new java.util.LinkedHashMap<>();
         for (JsonNode m : iterable(list)) {
             String id = firstNonNull(text(m, "PRESCRIPTION_ID"), "-");
             String label = "prescription " + id + " '" + firstNonNull(text(m, "GENERIC_NAME"), text(m, "DRUG_NAME"), "?") + "'";
-            if (primaryIcd == null) {
+            if (indication == null) {
                 skipped.add(label + ": no diagnosis in Ask for its indication");
                 continue;
             }
@@ -350,11 +353,12 @@ public class PartnerVisitImporter {
             BigDecimal quantity = positive(m.get("QUANTITY"));
             row.setQuantity(quantity);
             row.setIndicationUse(treatment);
-            row.setIndicationIcd(primaryIcd);
+            row.setIndicationIcd(indication);
             row.setChronicMedication(false);
             row.setStatus(PrescriptionStatus.SUBMITTED);
             row.setNotes(cut("From the partner hospital" + suffix(": ", text(m, "DRUG_NAME"))
-                    + suffix(", prescribed by ", text(m, "PRESCRIBED_BY")), 1000));
+                    + suffix(", prescribed by ", text(m, "PRESCRIBED_BY"))
+                    + (fallback ? ". Indication not given (the visit's diagnosis is not in Ask)" : ""), 1000));
             em.persist(row);
         }
     }
@@ -489,6 +493,24 @@ public class PartnerVisitImporter {
         if (f.contains("four") || f.matches("4\\s*x\\s*day.*")) return MedFrequency.FOUR_TIMES_DAILY;
         if (f.contains("bedtime")) return MedFrequency.AT_BEDTIME;
         return MedFrequency.OTHER;
+    }
+
+    /** The first fallback ICD code (inbound-fallback-icd-codes) Ask has; null when none is set or found. */
+    private Long fallbackIcd() {
+        String codes = properties.getInboundFallbackIcdCodes();
+        if (codes == null || codes.isBlank()) {
+            return null;
+        }
+        for (String code : codes.split(",")) {
+            if (!code.isBlank()) {
+                List<?> ids = em.createNativeQuery("select id from icd_diagnosis where upper(icd_code) = :code order by id limit 1")
+                        .setParameter("code", code.trim().toUpperCase(Locale.ROOT)).getResultList();
+                if (!ids.isEmpty()) {
+                    return ((Number) ids.get(0)).longValue();
+                }
+            }
+        }
+        return null;
     }
 
     /** The "Treatment" indication (MED_INDICATION_USE / IND_TREATMENT) key. */

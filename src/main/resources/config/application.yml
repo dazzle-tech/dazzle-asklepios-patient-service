@@ -295,5 +295,7 @@ application:
       inbound-create-visits: ${PARTNER_INBOUND_CREATE_VISITS:false}
       inbound-default-department-id: ${PARTNER_INBOUND_DEFAULT_DEPARTMENT_ID:}   # department when the partner's is not known
       inbound-time-zone: ${PARTNER_INBOUND_TIME_ZONE:Asia/Riyadh}   # the partner's dates come without a zone
+      # ICD codes (first found) for a received prescription's indication when the visit has no diagnosis Ask knows; empty = not taken
+      inbound-fallback-icd-codes: ${PARTNER_INBOUND_FALLBACK_ICD_CODES:}
       # partner department name (lower case) -> Ask department id, per environment (see application-stage.yml);
       # a name equal to an Ask department name needs no entry

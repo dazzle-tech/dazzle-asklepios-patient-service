@@ -82,6 +82,15 @@ public class PartnerProperties {
     /** Ask department for a received visit whose department is not mapped and not found by name. */
     private Long inboundDefaultDepartmentId;
 
+    /**
+     * ICD codes (comma separated, first one Ask has wins) used as a received prescription's indication when none of
+     * the visit's diagnoses is in Ask. Empty = such prescriptions are not taken.
+     */
+    private String inboundFallbackIcdCodes;
+
+    public String getInboundFallbackIcdCodes() { return inboundFallbackIcdCodes; }
+    public void setInboundFallbackIcdCodes(String inboundFallbackIcdCodes) { this.inboundFallbackIcdCodes = inboundFallbackIcdCodes; }
+
     /** Time zone of the partner's dates (they come without one). */
     private String inboundTimeZone = "Asia/Riyadh";
 

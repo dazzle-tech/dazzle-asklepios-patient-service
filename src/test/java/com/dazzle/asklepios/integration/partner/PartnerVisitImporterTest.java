@@ -466,4 +466,21 @@ class PartnerVisitImporterTest {
         assertThat(PartnerVisitImporter.frequency("", "pain")).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.AS_NEEDED);
         assertThat(PartnerVisitImporter.frequency("Every 36 hours", null)).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.OTHER);
     }
+
+    @Test
+    void aPrescriptionWithoutAKnownDiagnosisTakesTheFallbackIndication() throws Exception {
+        properties.setInboundFallbackIcdCodes("Q99.9, J02.9");   // the first one Ask does not have
+
+        PartnerVisitImporter.Imported done = importer.importVisit("E1", 1251L, """
+                {"encounter": {"ENCOUNTER_ID": "E1", "ENCOUNTER_START_TIME": "2026-11-18T14:07:32"},
+                 "diagnoses": [{"ICD_CODE": "R42"}],
+                 "prescriptions": [{"PRESCRIPTION_ID": "PR-1", "GENERIC_NAME": "Amlodipine", "DRUG_NAME": "Amlor"}]}
+                """);
+
+        com.dazzle.asklepios.domain.PatientPrescriptionMedication med =
+                of(com.dazzle.asklepios.domain.PatientPrescriptionMedication.class).get(0);
+        assertThat(med.getIndicationIcd()).isEqualTo(4166L);   // J02.9
+        assertThat(med.getNotes()).contains("Indication not given");
+        assertThat(done.skipped()).containsExactly("diagnosis R42: ICD code not in Ask");
+    }
 }

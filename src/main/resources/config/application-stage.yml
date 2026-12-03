@@ -75,6 +75,7 @@ application:
       # visits received from the partner become closed Ask visits; demo department ids
       inbound-create-visits: ${PARTNER_INBOUND_CREATE_VISITS:true}
       inbound-default-department-id: ${PARTNER_INBOUND_DEFAULT_DEPARTMENT_ID:3}   # Family Medicine
+      inbound-fallback-icd-codes: ${PARTNER_INBOUND_FALLBACK_ICD_CODES:R69,Z00.0}   # Illness unspecified, else General medical examination
       inbound-departments:
         "[emergency department]": 2   # Urgent Care
         "[emergency]": 2
