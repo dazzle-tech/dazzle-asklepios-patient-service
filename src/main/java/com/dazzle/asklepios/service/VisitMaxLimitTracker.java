@@ -25,6 +25,15 @@ public final class VisitMaxLimitTracker {
         return new VisitMaxLimitTracker(null, null);
     }
 
+    /**
+     * Nothing left for the patient to pay on this visit (Follow Up Setup: patient share charged once per
+     * episode, so follow up visits have no patient share; insurance covers the whole net).
+     */
+    public static VisitMaxLimitTracker waived() {
+        BigDecimal zero = money(BigDecimal.ZERO);
+        return new VisitMaxLimitTracker(zero, zero);
+    }
+
     public static VisitMaxLimitTracker of(BigDecimal visitMaxLimit) {
         BigDecimal normalized = money(visitMaxLimit);
         if (normalized.signum() <= 0) {
@@ -48,8 +57,9 @@ public final class VisitMaxLimitTracker {
         return tracker;
     }
 
+    /** of() never keeps a zero limit (it becomes unbounded), so a zero limit here is a waived visit. */
     public boolean hasLimit() {
-        return visitMaxLimit != null && visitMaxLimit.signum() > 0;
+        return visitMaxLimit != null;
     }
 
     public BigDecimal remaining() {

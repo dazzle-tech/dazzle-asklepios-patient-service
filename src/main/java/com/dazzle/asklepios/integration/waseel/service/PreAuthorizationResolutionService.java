@@ -53,6 +53,8 @@ public class PreAuthorizationResolutionService {
 
     private final CoverageApprovalRoutingService coverageApprovalRoutingService;
 
+    private final com.dazzle.asklepios.service.FollowUpBillingPolicy followUpBillingPolicy;
+
     public record Resolution(
             PreAuthorizationStatus status,
             boolean required
@@ -136,6 +138,19 @@ public class PreAuthorizationResolutionService {
                 encounterId,
                 billingItemType
         );
+
+        // Follow Up Setup: an item already approved in the first visit (or an earlier follow up) of the
+        // episode is not sent for a new approval when the episode reuses the first visit approval
+        Long itemRefId = switch (billingItemType == null ? BillingItemTypes.VACCINE : billingItemType) {
+            case PROCEDURE -> procedureId;
+            case SERVICE -> serviceId;
+            case LABORATORY, RADIOLOGY, PATHOLOGY -> diagnosticTestId;
+            case MEDICATION -> brandMedicationId;
+            default -> null;
+        };
+        if (followUpBillingPolicy.hasReusableApproval(encounterId, billingItemType, itemRefId)) {
+            return new Resolution(PreAuthorizationStatus.APPROVED, false);
+        }
 
         if (billingItemType == BillingItemTypes.PROCEDURE && procedureId != null) {
             return requiresPreAuthorization(

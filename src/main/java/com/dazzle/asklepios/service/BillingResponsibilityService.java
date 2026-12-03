@@ -1578,7 +1578,8 @@ public class BillingResponsibilityService {
                             insurancePatientShareCalculator
                                     .createVisitMaxLimitTracker(
                                             insurance,
-                                            lockedVisitPatientShare
+                                            lockedVisitPatientShare,
+                                            encounterId
                                     );
                     trackerInsuranceId = insurance.getId();
                 }

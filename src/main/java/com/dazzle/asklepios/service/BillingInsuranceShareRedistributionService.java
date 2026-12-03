@@ -103,7 +103,7 @@ public class BillingInsuranceShareRedistributionService {
 
         VisitMaxLimitTracker visitMaxLimitTracker =
                 insurancePatientShareCalculator
-                        .createVisitMaxLimitTracker(insurance);
+                        .createVisitMaxLimitTracker(insurance, BigDecimal.ZERO, encounterId);
 
         /*
          * Without a visit max limit every line is split on its own, so

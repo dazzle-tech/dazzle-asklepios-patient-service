@@ -162,7 +162,6 @@ public class PatientEncounterService {
     private final UserRepository userRepository;
     private final EncounterDischargeLogRepository encounterDischargeLogRepository;
     private final PatientEncounterFieldAuditRepository auditRepository;
-    private final FollowUpReviewDefaultServicePolicy followUpReviewDefaultServicePolicy;
     private final EncounterPreAuthorizationGuardService encounterPreAuthorizationGuardService;
     private final ReopenSessionAuditContext reopenSessionAuditContext;
     private final EncounterReopenGuard encounterReopenGuard;
@@ -171,6 +170,7 @@ public class PatientEncounterService {
     private final PatientActivityService patientActivityService;
     private final InsuranceRegistrationGuard insuranceRegistrationGuard;
     private final EncounterInvestigationReasonGuard encounterInvestigationReasonGuard;
+    private final FollowUpEpisodeService followUpEpisodeService;
 
     public PatientEncounterService(
             PatientEncounterRepository patientEncounterRepository,
@@ -200,7 +200,6 @@ public class PatientEncounterService {
             PractitionerClient practitionerClient,
             @Lazy BillingEngineService billingEngineService,
             NotificationHelper notificationHelper, InvoiceGenerationService invoiceGenerationService, UserRepository userRepository, EncounterDischargeLogRepository encounterDischargeLogRepository, PatientEncounterFieldAuditRepository auditRepository,
-            FollowUpReviewDefaultServicePolicy followUpReviewDefaultServicePolicy,
             EncounterPreAuthorizationGuardService encounterPreAuthorizationGuardService,
             ReopenSessionAuditContext reopenSessionAuditContext,
             EncounterReopenGuard encounterReopenGuard,
@@ -208,7 +207,9 @@ public class PatientEncounterService {
             InsuranceCheckoutDiagnosticApprovalService insuranceCheckoutDiagnosticApprovalService,
             @Lazy PatientActivityService patientActivityService,
             InsuranceRegistrationGuard insuranceRegistrationGuard,
-            EncounterInvestigationReasonGuard encounterInvestigationReasonGuard) {
+            EncounterInvestigationReasonGuard encounterInvestigationReasonGuard,
+            FollowUpEpisodeService followUpEpisodeService) {
+        this.followUpEpisodeService = followUpEpisodeService;
         this.insuranceRegistrationGuard = insuranceRegistrationGuard;
         this.encounterInvestigationReasonGuard = encounterInvestigationReasonGuard;
         this.patientEncounterRepository = patientEncounterRepository;
@@ -246,7 +247,6 @@ public class PatientEncounterService {
 
         this.encounterDischargeLogRepository = encounterDischargeLogRepository;
         this.auditRepository = auditRepository;
-        this.followUpReviewDefaultServicePolicy = followUpReviewDefaultServicePolicy;
         this.encounterPreAuthorizationGuardService = encounterPreAuthorizationGuardService;
         this.reopenSessionAuditContext = reopenSessionAuditContext;
         this.encounterReopenGuard = encounterReopenGuard;
@@ -319,7 +319,8 @@ public class PatientEncounterService {
                 .encounterDate(createDTO.encounterDate())
                 .encounterTime(createDTO.encounterTime()).build();
 
-        applyCompletedVisitCoverage(patientEncounterToCreate);
+        // Follow up setup: link the visit to its follow up episode (medical link; billing checks the coverage)
+        followUpEpisodeService.attachToEpisode(patientEncounterToCreate);
 
         try {
             PatientEncounter createdPatientEncounter = patientEncounterRepository.saveAndFlush(patientEncounterToCreate);
@@ -341,24 +342,6 @@ public class PatientEncounterService {
             LOG.error("[CREATE] PatientEncounter failed (unexpected) payload={}", createDTO, ex);
             throw ex;
         }
-    }
-
-    private void applyCompletedVisitCoverage(PatientEncounter encounter) {
-        followUpReviewDefaultServicePolicy
-                .coverageMatchingCompletedVisit(encounter)
-                .ifPresent(inherited -> {
-                    insuranceRegistrationGuard.requireRegistrable(inherited.patientInsuranceId());
-                    encounter.setCoverageType(inherited.coverageType());
-                    encounter.setPatientInsuranceId(inherited.patientInsuranceId());
-                    LOG.info(
-                            "[CREATE] Follow-up within {} days of completed visit {}. "
-                                    + "Using original coverageType={} patientInsuranceId={}",
-                            FollowUpReviewDefaultServicePolicy.REVIEW_WINDOW_DAYS,
-                            inherited.previousEncounterId(),
-                            inherited.coverageType(),
-                            inherited.patientInsuranceId()
-                    );
-                });
     }
 
     public PatientEncounter update(Long patientEncounterId, PatientEncounterUpdateDTO updateDTO) {
@@ -423,6 +406,8 @@ public class PatientEncounterService {
         } else {
             existingPatientEncounter.setFollowUpEncounter(null);
         }
+        // Follow up setup: keep the episode link in step with the visit reason and previous visit
+        followUpEpisodeService.syncAfterUpdate(existingPatientEncounter);
 
         applyTreatmentStatusUpdate(
                 existingPatientEncounter,

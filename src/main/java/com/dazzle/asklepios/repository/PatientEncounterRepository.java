@@ -34,6 +34,20 @@ public interface PatientEncounterRepository extends JpaRepository<PatientEncount
 
     long countByFacilityIdAndEncounterDate(Long facilityId, LocalDate encounterDate);
 
+    /*
+     * Follow ups of an episode that are under the Follow Up Setup rules (they have a follow up number).
+     * Follow ups outside the rules (billed as regular visits) and cancelled visits are left out.
+     */
+    long countByFollowUpEpisodeIdAndFollowUpNumberIsNotNullAndStatusNot(
+            Long followUpEpisodeId, TreatmentStatus status);
+
+    List<PatientEncounter> findAllByFollowUpEpisodeIdAndFollowUpNumberIsNotNullAndStatusNot(
+            Long followUpEpisodeId, TreatmentStatus status);
+
+    /** Latest follow up under the rules (for "period starts from last visit"). */
+    Optional<PatientEncounter> findFirstByFollowUpEpisodeIdAndFollowUpNumberIsNotNullAndStatusNotOrderByEncounterDateDescIdDesc(
+            Long followUpEpisodeId, TreatmentStatus status);
+
     long countDistinctPatient_IdByDepartmentIdAndEncounterDate(
             Long departmentId,
             LocalDate encounterDate
