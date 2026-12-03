@@ -329,7 +329,7 @@ public class VisitExportService {
     }
 
     /** The error and, when it wraps another, its root cause: the part that says what actually happened. */
-    static String describe(Throwable e) {
+    public static String describe(Throwable e) {
         String text = e.getClass().getSimpleName() + ": " + e.getMessage();
         Throwable root = e;
         while (root.getCause() != null && root.getCause() != root) {

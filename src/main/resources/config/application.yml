@@ -279,6 +279,7 @@ application:
       token-header: ${PARTNER_TOKEN_HEADER:Authorization}
       token-prefix: "${PARTNER_TOKEN_PREFIX:}"   # empty: Authorization carries the bare token
       token-field: ${PARTNER_TOKEN_FIELD:SessionKey}   # field of the login answer that holds the token
+      read-timeout-ms: ${PARTNER_READ_TIMEOUT_MS:30000}   # how long the patient messages wait for the partner's answer
       coalesce-ms: ${PARTNER_COALESCE_MS:15000}   # saves of one patient within 15 s go out as one message
       default-facility-id: ${PARTNER_DEFAULT_FACILITY_ID:1}   # sent when a save has no logged-in facility (mobile app)
       visit-record: ${PARTNER_VISIT_RECORD:false}   # keep the JSON of each closed visit (pull API /api/patient/partner/visits)

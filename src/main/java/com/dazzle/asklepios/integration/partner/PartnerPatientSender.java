@@ -326,7 +326,8 @@ public class PartnerPatientSender {
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
             return new SendResult(reason, "HTTP " + e.getStatusCode().value() + " " + e.getResponseBodyAsString());
         } catch (Exception e) {
-            String reason = "partner not reachable: " + e.getMessage();
+            String reason = "partner not reachable: "
+                    + com.dazzle.asklepios.integration.encounterexport.VisitExportService.describe(e);
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
             return new SendResult(reason, reason);
         }
