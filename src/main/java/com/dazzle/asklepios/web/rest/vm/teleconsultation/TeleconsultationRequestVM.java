@@ -37,6 +37,8 @@ public record TeleconsultationRequestVM(
         String callStartedBy,
         Instant callEndedAt,
         String callEndedBy,
+        Instant patientJoinedAt,
+        boolean patientInCall,
         Instant completedAt,
         String completedBy
 ) {
@@ -81,6 +83,8 @@ public record TeleconsultationRequestVM(
                 request.getCallStartedBy(),
                 request.getCallEndedAt(),
                 request.getCallEndedBy(),
+                request.getPatientJoinedAt(),
+                request.isPatientInCall(),
                 request.getCompletedAt(),
                 request.getCompletedBy()
         );

@@ -199,12 +199,15 @@ public class TeleconsultationRequestService {
     public TeleconsultationRequestVM reject(Long id, TeleconsultationReasonDTO dto) {
         TeleconsultationRequest request = require(id);
         requireStatus(request, TeleconsultationRequestStatus.REQUESTED, "Reject is allowed only before a visit is created");
-        cancelRequestAppointment(request, dto.reason().trim());
+        String reason = dto.reason().trim();
+        cancelRequestAppointment(request, reason);
         request.setStatus(TeleconsultationRequestStatus.REJECTED);
         request.setRejectedAt(Instant.now());
         request.setRejectedBy(currentUsername());
-        request.setRejectionReason(dto.reason().trim());
-        return toVm(requestRepository.save(request));
+        request.setRejectionReason(reason);
+        TeleconsultationRequest saved = requestRepository.save(request);
+        notifyRequestRejected(saved, saved.getPatient());
+        return toVm(saved);
     }
 
     public TeleconsultationRequestVM cancel(Long id, TeleconsultationReasonDTO dto) {
@@ -216,7 +219,7 @@ public class TeleconsultationRequestService {
                     "cancel.notAllowed"
             );
         }
-        return cancelAcceptedRequest(request, dto.reason().trim());
+        return cancelAcceptedRequest(request, dto.reason().trim(), false);
     }
 
     public TeleconsultationRequestVM cancelForAuthenticatedPatient(Long id, TeleconsultationReasonDTO dto) {
@@ -232,10 +235,12 @@ public class TeleconsultationRequestService {
             request.setCancelledAt(Instant.now());
             request.setCancelledBy(currentUsername());
             request.setCancellationReason(reason);
-            return toVm(requestRepository.save(request));
+            TeleconsultationRequest saved = requestRepository.save(request);
+            notifyRequestCancelledByPatient(saved, saved.getPatient());
+            return toVm(saved);
         }
         if (request.getStatus() == TeleconsultationRequestStatus.ACCEPTED) {
-            return cancelAcceptedRequest(request, reason);
+            return cancelAcceptedRequest(request, reason, true);
         }
         throw new BadRequestAlertException(
                 "Cancel is allowed only before the call starts",
@@ -244,7 +249,11 @@ public class TeleconsultationRequestService {
         );
     }
 
-    private TeleconsultationRequestVM cancelAcceptedRequest(TeleconsultationRequest request, String reason) {
+    private TeleconsultationRequestVM cancelAcceptedRequest(
+            TeleconsultationRequest request,
+            String reason,
+            boolean cancelledByPatient
+    ) {
         if (request.getEncounterId() == null) {
             throw new BadRequestAlertException(
                     "Visit is required before cancelling an accepted teleconsultation",
@@ -267,7 +276,13 @@ public class TeleconsultationRequestService {
         request.setCancelledAt(Instant.now());
         request.setCancelledBy(currentUsername());
         request.setCancellationReason(reason);
-        return toVm(requestRepository.save(request));
+        TeleconsultationRequest saved = requestRepository.save(request);
+        if (cancelledByPatient) {
+            notifyRequestCancelledByPatient(saved, saved.getPatient());
+        } else {
+            notifyRequestCancelledByStaff(saved, saved.getPatient());
+        }
+        return toVm(saved);
     }
 
     public TeleconsultationRequestVM startCall(Long id) {
@@ -300,6 +315,8 @@ public class TeleconsultationRequestService {
         request.setStatus(TeleconsultationRequestStatus.IN_CALL);
         request.setCallStartedAt(now);
         request.setCallStartedBy(username);
+        request.setPatientJoinedAt(null);
+        request.setPatientInCall(false);
         TeleconsultationRequest saved = requestRepository.save(request);
         notifyCallStarted(saved, saved.getPatient());
         return toVm(saved);
@@ -311,6 +328,7 @@ public class TeleconsultationRequestService {
         closeOpenCall(request);
         request.setCallEndedAt(Instant.now());
         request.setCallEndedBy(currentUsername());
+        request.setPatientInCall(false);
         return toVm(requestRepository.save(request));
     }
 
@@ -323,9 +341,40 @@ public class TeleconsultationRequestService {
             request.setCallEndedAt(Instant.now());
             request.setCallEndedBy(currentUsername());
         }
+        request.setPatientInCall(false);
         request.setStatus(TeleconsultationRequestStatus.COMPLETED);
         request.setCompletedAt(Instant.now());
         request.setCompletedBy(currentUsername());
+        return toVm(requestRepository.save(request));
+    }
+
+    /**
+     * Marks that a remote participant (patient) joined the live Jitsi call.
+     * Idempotent while the request stays IN_CALL.
+     */
+    public TeleconsultationRequestVM markPatientJoined(Long id) {
+        TeleconsultationRequest request = require(id);
+        requireStatus(request, TeleconsultationRequestStatus.IN_CALL, "Patient join is tracked only while the call is in progress");
+        boolean newlyJoined = !request.isPatientInCall();
+        Instant now = Instant.now();
+        if (request.getPatientJoinedAt() == null) {
+            request.setPatientJoinedAt(now);
+        }
+        request.setPatientInCall(true);
+        TeleconsultationRequest saved = requestRepository.save(request);
+        if (newlyJoined) {
+            notifyPatientJoined(saved, saved.getPatient());
+        }
+        return toVm(saved);
+    }
+
+    /**
+     * Marks that the remote participant (patient) left the live Jitsi call.
+     */
+    public TeleconsultationRequestVM markPatientLeft(Long id) {
+        TeleconsultationRequest request = require(id);
+        requireStatus(request, TeleconsultationRequestStatus.IN_CALL, "Patient leave is tracked only while the call is in progress");
+        request.setPatientInCall(false);
         return toVm(requestRepository.save(request));
     }
 
@@ -388,27 +437,79 @@ public class TeleconsultationRequestService {
     }
 
     private void notifyCallStarted(TeleconsultationRequest request, Patient patient) {
-        DepartmentDTO department = null;
-        try {
-            if (request.getDepartmentId() != null) {
-                department = departmentHelper.getDepartment(request.getDepartmentId());
-            }
-        } catch (Exception e) {
-            log.warn(
-                    "[NOTIFICATION] Department lookup failed for teleconsultation call started. requestId={}, error={}",
-                    request != null ? request.getId() : null,
-                    e.getMessage()
-            );
-        }
         sendTeleconsultationNotification(
                 request,
-                department,
+                lookupDepartment(request),
                 patient,
                 NotificationCode.TELECONSULTATION_CALL_STARTED,
                 SecurityUtils.getCurrentUserLogin().orElse(null),
                 null,
                 false
         );
+    }
+
+    private void notifyRequestRejected(TeleconsultationRequest request, Patient patient) {
+        sendTeleconsultationNotification(
+                request,
+                lookupDepartment(request),
+                patient,
+                NotificationCode.TELECONSULTATION_REQUEST_REJECTED,
+                SecurityUtils.getCurrentUserLogin().orElse(null),
+                null,
+                false
+        );
+    }
+
+    private void notifyRequestCancelledByStaff(TeleconsultationRequest request, Patient patient) {
+        sendTeleconsultationNotification(
+                request,
+                lookupDepartment(request),
+                patient,
+                NotificationCode.TELECONSULTATION_REQUEST_CANCELLED,
+                SecurityUtils.getCurrentUserLogin().orElse(null),
+                null,
+                false
+        );
+    }
+
+    private void notifyRequestCancelledByPatient(TeleconsultationRequest request, Patient patient) {
+        sendTeleconsultationNotification(
+                request,
+                lookupDepartment(request),
+                patient,
+                NotificationCode.TELECONSULTATION_REQUEST_CANCELLED_BY_PATIENT,
+                null,
+                null,
+                true
+        );
+    }
+
+    private void notifyPatientJoined(TeleconsultationRequest request, Patient patient) {
+        sendTeleconsultationNotification(
+                request,
+                lookupDepartment(request),
+                patient,
+                NotificationCode.TELECONSULTATION_PATIENT_JOINED,
+                SecurityUtils.getCurrentUserLogin().orElse(request.getCallStartedBy()),
+                request.getCallStartedBy(),
+                false
+        );
+    }
+
+    private DepartmentDTO lookupDepartment(TeleconsultationRequest request) {
+        if (request == null || request.getDepartmentId() == null) {
+            return null;
+        }
+        try {
+            return departmentHelper.getDepartment(request.getDepartmentId());
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Department lookup failed for teleconsultation. requestId={}, error={}",
+                    request.getId(),
+                    e.getMessage()
+            );
+            return null;
+        }
     }
 
     private void sendTeleconsultationNotification(
@@ -475,6 +576,14 @@ public class TeleconsultationRequestService {
         data.put("priority", request.getPriority() == TeleconsultationPriority.URGENT ? "Urgent" : "Normal");
         data.put("request_id", request.getId());
         data.put("encounter_id", request.getEncounterId());
+        data.put(
+                "rejection_reason",
+                request.getRejectionReason() == null ? "" : request.getRejectionReason()
+        );
+        data.put(
+                "cancellation_reason",
+                request.getCancellationReason() == null ? "" : request.getCancellationReason()
+        );
         return data;
     }
 

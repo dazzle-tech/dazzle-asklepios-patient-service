@@ -132,6 +132,16 @@ public class TeleconsultationRequestController {
         return ResponseEntity.ok(teleconsultationRequestService.startCall(id));
     }
 
+    @PostMapping("/teleconsultation-requests/{id}/patient-joined")
+    public ResponseEntity<TeleconsultationRequestVM> patientJoined(@PathVariable Long id) {
+        return ResponseEntity.ok(teleconsultationRequestService.markPatientJoined(id));
+    }
+
+    @PostMapping("/teleconsultation-requests/{id}/patient-left")
+    public ResponseEntity<TeleconsultationRequestVM> patientLeft(@PathVariable Long id) {
+        return ResponseEntity.ok(teleconsultationRequestService.markPatientLeft(id));
+    }
+
     @PostMapping("/teleconsultation-requests/{id}/end-call")
     public ResponseEntity<TeleconsultationRequestVM> endCall(@PathVariable Long id) {
         return ResponseEntity.ok(teleconsultationRequestService.endCall(id));

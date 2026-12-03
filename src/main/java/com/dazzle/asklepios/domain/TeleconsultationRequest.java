@@ -99,6 +99,12 @@ public class TeleconsultationRequest extends AbstractAuditingEntity<Long> {
     @Column(name = "call_ended_by", length = 50)
     private String callEndedBy;
 
+    @Column(name = "patient_joined_at")
+    private Instant patientJoinedAt;
+
+    @Column(name = "patient_in_call", nullable = false)
+    private boolean patientInCall = false;
+
     @Column(name = "completed_at")
     private Instant completedAt;
 
