@@ -6,5 +6,6 @@ public enum TeleconsultationRequestStatus {
     IN_CALL,
     COMPLETED,
     REJECTED,
-    CANCELLED
+    CANCELLED,
+    NO_SHOW
 }

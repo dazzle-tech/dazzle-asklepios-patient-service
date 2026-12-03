@@ -69,6 +69,7 @@ public class TeleconsultationRequestController {
      * Mobile patient list: returns teleconsultation requests for the authenticated patient.
      * Optional filters: facilityId, status. Sort example: requestedAt,desc.
      */
+    @PreAuthorize("hasAuthority('" + AuthoritiesConstants.PATIENT + "')")
     @GetMapping("/teleconsultation-requests/mobile")
     public ResponseEntity<List<TeleconsultationRequestVM>> searchForAuthenticatedPatient(
             @RequestParam(required = false) Long facilityId,
@@ -85,6 +86,19 @@ public class TeleconsultationRequestController {
                 page
         );
         return ResponseEntity.ok().headers(headers).body(page.getContent());
+    }
+
+    /**
+     * Mobile patient cancel: the authenticated patient can cancel their own request
+     * while status is REQUESTED or ACCEPTED.
+     */
+    @PreAuthorize("hasAuthority('" + AuthoritiesConstants.PATIENT + "')")
+    @PostMapping("/teleconsultation-requests/mobile/{id}/cancel")
+    public ResponseEntity<TeleconsultationRequestVM> cancelForAuthenticatedPatient(
+            @PathVariable Long id,
+            @Valid @RequestBody TeleconsultationReasonDTO dto
+    ) {
+        return ResponseEntity.ok(teleconsultationRequestService.cancelForAuthenticatedPatient(id, dto));
     }
 
     @GetMapping("/teleconsultation-requests/{id}/call-logs")
