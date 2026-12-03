@@ -100,7 +100,8 @@ class PartnerVisitImporterTest {
             if (sql.contains("from icd_diagnosis")) {
                 when(q.getResultList()).thenAnswer(r -> icd.containsKey(param[0]) ? List.of(icd.get(param[0])) : List.of());
             } else if (sql.contains("from active_ingredients")) {
-                when(q.getResultList()).thenAnswer(r -> "amlodipine".equals(param[0]) ? List.of(5012L) : List.of());
+                when(q.getResultList()).thenAnswer(r -> "amlodipine".equals(param[0]) ? List.of(5012L)
+                        : "paracetamol".equals(param[0]) ? List.of(5199L) : List.of());
             } else if (sql.contains("from brand_medication")) {
                 when(q.getResultList()).thenAnswer(r -> "panadol 500mg tab".equals(param[0])
                         ? List.of((Object) new Object[] {1L, 5199L}) : List.of());
@@ -416,5 +417,53 @@ class PartnerVisitImporterTest {
         assertThat(PartnerVisitImporter.historyType("Previous hospitalizations")).isEqualTo(com.dazzle.asklepios.domain.Hospitalization.class);
         assertThat(PartnerVisitImporter.historyType("Disease")).isEqualTo(com.dazzle.asklepios.domain.PatientProblem.class);
         assertThat(PartnerVisitImporter.historyType("Other")).isNull();
+    }
+
+    @Test
+    void inpatientDrugOrdersBecomeMedicationOrders() throws Exception {
+        PartnerVisitImporter.Imported done = importer.importVisit("E08676", 1248L, """
+                {"encounter": {"ENCOUNTER_ID": "E08676", "ENCOUNTER_TYPE": "Inpatient", "ENCOUNTER_START_TIME": "2026-09-03T20:32:58"},
+                 "medication_orders": [
+                   {"ORDER_DATETIME": "2026-09-05T07:00:00", "DRUG_NAME": "Panadol cold & flu", "GENERIC_NAME": "paracetamol 500 mg",
+                    "DOSE": 2.0, "DOSE_UNIT": "Tabs/Caps", "ROUTE": "ORAL", "FREQUENCY": "Every 24 hours", "DURATION": "1 Day",
+                    "TOTAL_UNITS": 2.0, "PRN_Indication": "", "IsHomeMedication": false, "ORDER_STATUS": "Waiting Sign",
+                    "INSTRUCTIONS": "Give 2 Tabs/Caps ORAL STAT", "CANCEL_REASON": "", "ORDERED_BY": "System Administrator",
+                    "TIMES_ADMINISTERED": 0},
+                   {"ORDER_DATETIME": "2026-09-06T07:00:00", "DRUG_NAME": "Panadol 500mg Tab", "GENERIC_NAME": "paracetamol x",
+                    "FREQUENCY": "Every 8 hours", "ORDER_STATUS": "Given", "TIMES_ADMINISTERED": 3},
+                   {"DRUG_NAME": "Humulin R", "GENERIC_NAME": "Insuline", "FREQUENCY": "Every 8 hours", "TIMES_ADMINISTERED": 0},
+                   {"GENERIC_NAME": "paracetamol", "CANCEL_REASON": "Duplicate order"}]}
+                """);
+
+        List<com.dazzle.asklepios.domain.UrgentCareMedicationOrder> orders = of(com.dazzle.asklepios.domain.UrgentCareMedicationOrder.class);
+        assertThat(orders).hasSize(3);   // the insulin is not in Ask
+        com.dazzle.asklepios.domain.UrgentCareMedicationOrder first = orders.get(0);
+        assertThat(first.getActiveIngredientId()).isEqualTo(5199L);   // "paracetamol 500 mg" without its strength
+        assertThat(first.getDose()).isEqualTo(2L);
+        assertThat(first.getRoute()).isEqualTo("ORAL");
+        assertThat(first.getFrequency()).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.ONCE_DAILY);
+        assertThat(first.getStatus()).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedicationOrderStatus.NEW);
+        assertThat(first.getSubmittedBy()).isEqualTo("System Administrator");
+        assertThat(first.getInstructionText()).isEqualTo("Give 2 Tabs/Caps ORAL STAT. Dose: 2.0 Tabs/Caps. Route: ORAL."
+                + " Frequency: Every 24 hours. Duration: 1 Day. Total: 2.0. Partner status: Waiting Sign");
+        assertThat(first.getEncounter().getEncounterType()).isEqualTo(EncounterType.INPATIENT);
+        assertThat(orders.get(1).getStatus()).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedicationOrderStatus.ADMINISTERED);
+        assertThat(orders.get(1).getFrequency()).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.EVERY_8_HOURS);
+        assertThat(orders.get(2).getStatus()).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedicationOrderStatus.CANCELLED);
+        assertThat(orders.get(2).getCancellationReason()).isEqualTo("Duplicate order");
+        assertThat(done.skipped()).containsExactly("medication order 'Insuline': medicine not found in Ask");
+    }
+
+    @Test
+    void genericNamesAndFrequencies() {
+        assertThat(PartnerVisitImporter.genericNames("Paracetamol  500 mg")).containsExactly("paracetamol 500 mg", "paracetamol");
+        assertThat(PartnerVisitImporter.genericNames("amoxicillin 250mg/5ml susp")).containsExactly("amoxicillin 250mg/5ml susp", "amoxicillin");
+        assertThat(PartnerVisitImporter.genericNames("Insulin glargine")).containsExactly("insulin glargine");
+        assertThat(PartnerVisitImporter.genericNames(" ")).isEmpty();
+        assertThat(PartnerVisitImporter.frequency("STAT", null)).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.STAT);
+        assertThat(PartnerVisitImporter.frequency("Every 12 hours", null)).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.EVERY_12_HOURS);
+        assertThat(PartnerVisitImporter.frequency("3 x Day", null)).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.THREE_TIMES_DAILY);
+        assertThat(PartnerVisitImporter.frequency("", "pain")).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.AS_NEEDED);
+        assertThat(PartnerVisitImporter.frequency("Every 36 hours", null)).isEqualTo(com.dazzle.asklepios.domain.enumeration.MedFrequency.OTHER);
     }
 }

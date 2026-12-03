@@ -11,6 +11,7 @@ import com.dazzle.asklepios.domain.PatientAllergies;
 import com.dazzle.asklepios.domain.PatientProblem;
 import com.dazzle.asklepios.domain.SocialHistory;
 import com.dazzle.asklepios.domain.SurgicalHistory;
+import com.dazzle.asklepios.domain.UrgentCareMedicationOrder;
 import com.dazzle.asklepios.domain.PatientPrescription;
 import com.dazzle.asklepios.domain.PatientPrescriptionMedication;
 import com.dazzle.asklepios.domain.ProgressNote;
@@ -32,6 +33,9 @@ import com.dazzle.asklepios.domain.enumeration.PatientAllergyStatus;
 import com.dazzle.asklepios.domain.enumeration.PatientHistoryStatus;
 import com.dazzle.asklepios.domain.enumeration.PrescriptionInstructionsType;
 import com.dazzle.asklepios.domain.enumeration.PrescriptionStatus;
+import com.dazzle.asklepios.domain.enumeration.MedFrequency;
+import com.dazzle.asklepios.domain.enumeration.MedicationInstructionType;
+import com.dazzle.asklepios.domain.enumeration.MedicationOrderStatus;
 import com.dazzle.asklepios.domain.enumeration.diagnostictest.TestResultMarker;
 import com.dazzle.asklepios.domain.enumeration.TreatmentStatus;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -195,6 +199,7 @@ public class PartnerVisitImporter {
         clinicalNotes(visit.path("clinical_notes"), patient, encounter);
         prescriptions(visit.path("prescriptions"), patient, encounter, primaryIcd, skipped);
         history(visit.path("past_medical_history"), patient, skipped);
+        medicationOrders(visit.path("medication_orders"), patient, encounter, skipped);
         em.flush();
 
         String number = (String) em.createNativeQuery("select encounter_number from patient_encounters where id = :id")
@@ -356,9 +361,9 @@ public class PartnerVisitImporter {
 
     /** {Ask active ingredient id, Ask brand id or null}; null when Ask has neither the generic nor the brand. */
     Long[] medicine(String genericName, String drugName) {
-        if (genericName != null) {
+        for (String name : genericNames(genericName)) {
             List<?> ids = em.createNativeQuery("select id from active_ingredients where lower(trim(name)) = :name order by id limit 1")
-                    .setParameter("name", genericName.trim().toLowerCase(Locale.ROOT)).getResultList();
+                    .setParameter("name", name).getResultList();
             if (!ids.isEmpty()) {
                 return new Long[] {((Number) ids.get(0)).longValue(), null};
             }
@@ -374,6 +379,116 @@ public class PartnerVisitImporter {
             }
         }
         return null;
+    }
+
+    /** The generic name as sent, then without its strength ("paracetamol 500 mg" -> "paracetamol"), lower case. */
+    static List<String> genericNames(String genericName) {
+        if (genericName == null || genericName.isBlank()) {
+            return List.of();
+        }
+        String full = genericName.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        String bare = full.replaceAll("\\s*\\d[\\d.,]*\\s*(mg|mcg|g|ml|iu|units?|%|mg/ml|mg/\\d+\\s*ml)?\\b.*$", "").trim();
+        return bare.isEmpty() || bare.equals(full) ? List.of(full) : List.of(full, bare);
+    }
+
+    /**
+     * Inpatient drug orders (the partner's IN_DrugOrder / IN_DrugOrderItems) as Ask's medication orders, shown under
+     * Medications Record. The medicine is matched like a prescription's; dose, unit, route, frequency and duration
+     * are kept in the instruction text too. Status: cancelled when the partner gives a cancel reason, administered
+     * when it was given at least once, NEW while waiting for the doctor's sign, else SUBMITTED. Received again: replaced.
+     */
+    private void medicationOrders(JsonNode list, Patient patient, PatientEncounter encounter, List<String> skipped) {
+        em.createQuery("delete from UrgentCareMedicationOrder o where o.encounter.id = :id")
+                .setParameter("id", encounter.getId()).executeUpdate();
+        for (JsonNode m : iterable(list)) {
+            Long[] found = medicine(text(m, "GENERIC_NAME"), text(m, "DRUG_NAME"));
+            if (found == null) {
+                skipped.add("medication order '" + firstNonNull(text(m, "GENERIC_NAME"), text(m, "DRUG_NAME"), "?")
+                        + "': medicine not found in Ask");
+                continue;
+            }
+            UrgentCareMedicationOrder row = new UrgentCareMedicationOrder();
+            row.setPatient(patient);
+            row.setEncounter(encounter);
+            row.setActiveIngredientId(found[0]);
+            row.setInstructionType(MedicationInstructionType.CUSTOM_INSTRUCTIONS);
+            row.setInstructionText(orderInstructions(m));
+            BigDecimal dose = positive(m.get("DOSE"));
+            row.setDose(dose == null ? null : dose.setScale(0, java.math.RoundingMode.HALF_UP).longValue());
+            row.setRoute(cut(clean(text(m, "ROUTE")), 100));
+            row.setFrequency(frequency(text(m, "FREQUENCY"), text(m, "PRN_Indication")));
+            row.setIsHighAlert(false);
+            Instant ordered = time(text(m, "ORDER_DATETIME"));
+            row.setSubmittedDate(ordered);
+            row.setSubmittedBy(cut(text(m, "ORDERED_BY"), 50));
+            String cancelReason = clean(text(m, "CANCEL_REASON"));
+            String status = firstNonNull(text(m, "ORDER_STATUS"), "").toLowerCase(Locale.ROOT);
+            JsonNode given = m.get("TIMES_ADMINISTERED");
+            if (cancelReason != null || status.contains("cancel")) {
+                row.setStatus(MedicationOrderStatus.CANCELLED);
+                row.setCancelledBy(BY);
+                row.setCancelledDate(firstNonNull(ordered, Instant.now()));
+                row.setCancellationReason(cut(firstNonNull(cancelReason, "Cancelled at the partner hospital"), 250));
+            } else if (given != null && given.asInt(0) > 0) {
+                row.setStatus(MedicationOrderStatus.ADMINISTERED);
+                row.setAdministeredBy(BY);
+            } else if (status.contains("sign") || status.contains("draft")) {
+                row.setStatus(MedicationOrderStatus.NEW);
+            } else {
+                row.setStatus(MedicationOrderStatus.SUBMITTED);
+            }
+            em.persist(row);
+            em.flush();
+            row.setOrderGroupId(row.getId());   // one order = its own group, as Ask's screens make it
+        }
+    }
+
+    /** "<partner instructions>. Dose: 2 Tabs/Caps. Route: .. Frequency: .. Duration: .. Total: .. (home medication)" */
+    static String orderInstructions(JsonNode m) {
+        StringBuilder b = new StringBuilder(firstNonNull(clean(text(m, "INSTRUCTIONS")), ""));
+        String dose = text(m, "DOSE");
+        String unit = text(m, "DOSE_UNIT");
+        if (dose != null || unit != null) {
+            b.append(b.length() > 0 ? ". " : "").append("Dose: ").append(firstNonNull(dose, ""))
+                    .append(unit == null ? "" : " " + unit);
+        }
+        b.append(suffix(b.length() > 0 ? ". Route: " : "Route: ", text(m, "ROUTE")));
+        b.append(suffix(b.length() > 0 ? ". Frequency: " : "Frequency: ", text(m, "FREQUENCY")));
+        b.append(suffix(b.length() > 0 ? ". Duration: " : "Duration: ", text(m, "DURATION")));
+        b.append(suffix(b.length() > 0 ? ". Total: " : "Total: ", text(m, "TOTAL_UNITS")));
+        b.append(suffix(b.length() > 0 ? ". As needed for: " : "As needed for: ", clean(text(m, "PRN_Indication"))));
+        b.append(suffix(b.length() > 0 ? ". Partner status: " : "Partner status: ", clean(text(m, "ORDER_STATUS"))));
+        if (m.path("IsHomeMedication").asBoolean(false)) {
+            b.append(" (home medication)");
+        }
+        return b.length() == 0 ? null : b.toString();
+    }
+
+    /** The partner's "Every 8 hours", "STAT", ... as Ask's frequency; OTHER when there is no match (text in the instructions). */
+    static MedFrequency frequency(String value, String prnIndication) {
+        String f = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        if (f.isEmpty()) {
+            return prnIndication != null && !prnIndication.isBlank() ? MedFrequency.AS_NEEDED : null;
+        }
+        if (f.contains("stat")) return MedFrequency.STAT;
+        if (f.contains("prn") || f.contains("as needed")) return MedFrequency.AS_NEEDED;
+        java.util.regex.Matcher hours = java.util.regex.Pattern.compile("every\\s*(\\d+)\\s*h").matcher(f);
+        if (hours.find()) {
+            return switch (hours.group(1)) {
+                case "4" -> MedFrequency.EVERY_4_HOURS;
+                case "6" -> MedFrequency.EVERY_6_HOURS;
+                case "8" -> MedFrequency.EVERY_8_HOURS;
+                case "12" -> MedFrequency.EVERY_12_HOURS;
+                case "24" -> MedFrequency.ONCE_DAILY;
+                default -> MedFrequency.OTHER;
+            };
+        }
+        if (f.contains("once") || f.matches("1\\s*x\\s*day.*")) return MedFrequency.ONCE_DAILY;
+        if (f.contains("twice") || f.matches("2\\s*x\\s*day.*")) return MedFrequency.TWICE_DAILY;
+        if (f.contains("three") || f.matches("3\\s*x\\s*day.*")) return MedFrequency.THREE_TIMES_DAILY;
+        if (f.contains("four") || f.matches("4\\s*x\\s*day.*")) return MedFrequency.FOUR_TIMES_DAILY;
+        if (f.contains("bedtime")) return MedFrequency.AT_BEDTIME;
+        return MedFrequency.OTHER;
     }
 
     /** The "Treatment" indication (MED_INDICATION_USE / IND_TREATMENT) key. */
