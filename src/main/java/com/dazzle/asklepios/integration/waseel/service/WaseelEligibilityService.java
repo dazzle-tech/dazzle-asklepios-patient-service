@@ -58,15 +58,22 @@ public class WaseelEligibilityService {
             log.info("Request Body: {}", jsonBody);
             log.info("==============================================");
 
-            ResponseEntity<EligibilityResponse> response =
+            ResponseEntity<String> response =
                     restTemplate.exchange(
                             url,
                             HttpMethod.POST,
                             entity,
-                            EligibilityResponse.class
+                            String.class
                     );
 
-            return response.getBody();
+            String responseBody = response.getBody();
+
+            log.info("========== WASEEL ELIGIBILITY RESPONSE ==========");
+            log.info("Status Code: {}", response.getStatusCode());
+            log.info("Response Body: {}", responseBody);
+            log.info("===============================================");
+
+            return toEligibilityResponse(responseBody);
         } catch (HttpStatusCodeException ex) {
             log.error("========== WASEEL ELIGIBILITY ERROR ==========");
             log.error("Status Code: {}", ex.getStatusCode());
@@ -84,6 +91,18 @@ public class WaseelEligibilityService {
         headers.setAccept(java.util.List.of(MediaType.APPLICATION_JSON));
         headers.set("User-Agent", "PostmanRuntime/7.43.0");
         return headers;
+    }
+
+    private EligibilityResponse toEligibilityResponse(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return null;
+        }
+
+        try {
+            return objectMapper.readValue(responseBody, EligibilityResponse.class);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Failed to parse Waseel eligibility response", ex);
+        }
     }
 
     private String toJsonWithoutNulls(Object value) {

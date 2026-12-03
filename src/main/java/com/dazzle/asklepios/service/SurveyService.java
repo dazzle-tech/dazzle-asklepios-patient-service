@@ -1,5 +1,6 @@
 package com.dazzle.asklepios.service;
 
+import com.dazzle.asklepios.client.notification.dto.NotificationResolvedRecipientDTO;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.SurveyQuestion;
 import com.dazzle.asklepios.domain.SurveyResponse;
@@ -7,12 +8,14 @@ import com.dazzle.asklepios.domain.SurveyResponseAnswer;
 import com.dazzle.asklepios.domain.SurveySection;
 import com.dazzle.asklepios.domain.SurveyText;
 import com.dazzle.asklepios.domain.enumeration.SurveyAnswerType;
+import com.dazzle.asklepios.domain.enumeration.notification.NotificationCode;
 import com.dazzle.asklepios.repository.PatientRepository;
 import com.dazzle.asklepios.repository.SurveyQuestionRepository;
 import com.dazzle.asklepios.repository.SurveyResponseAnswerRepository;
 import com.dazzle.asklepios.repository.SurveyResponseRepository;
 import com.dazzle.asklepios.repository.SurveySectionRepository;
 import com.dazzle.asklepios.repository.SurveyTextRepository;
+import com.dazzle.asklepios.security.AuthoritiesConstants;
 import com.dazzle.asklepios.security.SecurityUtils;
 import com.dazzle.asklepios.service.dto.survey.SurveyAnswerDTO;
 import com.dazzle.asklepios.service.dto.survey.SurveySubmitDTO;
@@ -35,6 +38,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -54,6 +58,7 @@ import java.util.stream.Collectors;
 public class SurveyService {
 
     private static final String ENTITY_NAME = "survey";
+    private static final String SURVEY_ENTITY_TYPE = "SURVEY_RESPONSE";
     private static final int MAX_TEXT_LENGTH = 2000;
     private static final String PATIENT_ROLE = "ROLE_PATIENT";
 
@@ -178,7 +183,90 @@ public class SurveyService {
         response.setOverallScore(BigDecimal.valueOf(totalScore));
         response.setOverallPercentage(percentage(totalScore, maximumScore));
 
-        return responseRepository.save(response);
+        SurveyResponse saved = responseRepository.save(response);
+        Patient patient = patientId == null
+                ? null
+                : patientRepository.findById(patientId).orElse(null);
+        notifySurveySubmitted(saved, patient);
+        return saved;
+    }
+
+    /**
+     * Notifies the configured recipient set that a patient satisfaction survey was submitted
+     * (patient app login or public survey link OTP).
+     */
+    private void notifySurveySubmitted(SurveyResponse response, Patient patient) {
+        try {
+            if (response == null || response.getId() == null) {
+                return;
+            }
+
+            boolean staffCaller = isStaffCaller();
+            String login = staffCaller ? SecurityUtils.getCurrentUserLogin().orElse(null) : null;
+            Map<String, List<NotificationResolvedRecipientDTO>> recipientsByRule =
+                    notificationHelper.resolveRecipients(
+                            null,
+                            login,
+                            staffCaller ? response.getCreatedBy() : null,
+                            patient,
+                            null,
+                            !staffCaller
+                    );
+
+            notificationHelper.sendNotification(
+                    null,
+                    NotificationCode.PATIENT_SATISFACTION_SURVEY_SUBMITTED,
+                    recipientsByRule,
+                    surveyNotificationData(response, patient),
+                    SURVEY_ENTITY_TYPE,
+                    response.getId()
+            );
+        } catch (Exception e) {
+            log.warn(
+                    "[NOTIFICATION] Failed to send patient satisfaction survey submitted notification. responseId={}, error={}",
+                    response != null ? response.getId() : null,
+                    e.getMessage()
+            );
+        }
+    }
+
+    /** Public survey submit and patient-app submit do not carry a staff token. */
+    private boolean isStaffCaller() {
+        if (SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.PATIENT)) {
+            return false;
+        }
+        return SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.USER)
+                || SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN);
+    }
+
+    private Map<String, Object> surveyNotificationData(SurveyResponse response, Patient patient) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("survey_response_id", response.getId());
+        data.put("patient_id", response.getPatientId() != null ? response.getPatientId() : "");
+        data.put(
+                "patient_name",
+                patient == null ? "" : Objects.toString(blankToNull(notificationHelper.getPatientName(patient)), "")
+        );
+        data.put(
+                "patient_mrn",
+                patient == null || patient.getMedicalRecordNumber() == null
+                        ? ""
+                        : patient.getMedicalRecordNumber()
+        );
+        data.put(
+                "overall_score",
+                response.getOverallScore() != null ? response.getOverallScore().toPlainString() : ""
+        );
+        data.put(
+                "overall_percentage",
+                response.getOverallPercentage() != null ? response.getOverallPercentage().toPlainString() : ""
+        );
+        data.put(
+                "completed_at",
+                response.getCompletedAt() != null ? response.getCompletedAt().toString() : ""
+        );
+        data.put("anonymous", patient == null);
+        return data;
     }
 
     /** Submitted surveys for the responses page, with the patient and the questions resolved for display */
