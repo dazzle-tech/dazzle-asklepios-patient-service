@@ -51,6 +51,8 @@ public class SecurityConfiguration {
                                 .requestMatchers(HttpMethod.POST, "/api/patient/patient-portal/verify-login-otp").permitAll()
                                 .requestMatchers(HttpMethod.POST, "/api/patient/external").permitAll()
                                 .requestMatchers(HttpMethod.POST, "/api/patient/point-of-sale-transactions/webhook").permitAll()
+                                // checked by PartnerInboundKeyFilter (X-Api-Key), not a bearer token
+                                .requestMatchers(HttpMethod.POST, "/api/patient/integration/partner/visits").permitAll()
                                 .requestMatchers(mvc.pattern("/api/admin/**")).hasAuthority(AuthoritiesConstants.ADMIN)
                                 .requestMatchers(mvc.pattern("/api/**")).authenticated()
                                 .requestMatchers(mvc.pattern("/appointment/**")).authenticated()

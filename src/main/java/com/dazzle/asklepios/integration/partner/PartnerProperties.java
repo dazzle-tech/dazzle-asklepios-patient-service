@@ -52,18 +52,73 @@ public class PartnerProperties {
     private int connectTimeoutMs = 3000;
     private int readTimeoutMs = 10000;
 
+    /** Read timeout for the visit API: the partner imports the visit (and may register the patient) before answering. */
+    private int visitApiReadTimeoutMs = 60000;
+
     /** true = write every message sent to the log (patient data; local testing only). */
     private boolean logPayload = false;
+
+    /**
+     * Partner path each closed visit is posted to, with {patientId} (Ask patient id) and {encounterId} (Ask visit
+     * number), e.g. /HISAPI/api/v1/encounter-import/patients/{patientId}/encounters/{encounterId}. Empty = off.
+     */
+    private String visitApiPath;
+
+    /** true = the partner only checks the visit (?validateOnly=true) and keeps nothing: for the first tests. */
+    private boolean visitApiValidateOnly = false;
+
+    public String getVisitApiPath() { return visitApiPath; }
+    public void setVisitApiPath(String visitApiPath) { this.visitApiPath = visitApiPath; }
+    public boolean isVisitApiValidateOnly() { return visitApiValidateOnly; }
+    public void setVisitApiValidateOnly(boolean visitApiValidateOnly) { this.visitApiValidateOnly = visitApiValidateOnly; }
+    /** The visit API is used when the partner is set up and a path is given. */
+    public boolean isVisitApiOn() { return isActive() && visitApiPath != null && !visitApiPath.isBlank(); }
+    /** true = a visit received from the partner also becomes a closed Ask visit (with a past appointment). */
+    private boolean inboundCreateVisits = false;
+
+    /** Partner department name (lower case) -> Ask department id, for visits received from the partner. */
+    private java.util.Map<String, Long> inboundDepartments = new java.util.HashMap<>();
+
+    /** Ask department for a received visit whose department is not mapped and not found by name. */
+    private Long inboundDefaultDepartmentId;
+
+    /**
+     * ICD codes (comma separated, first one Ask has wins) used as a received prescription's indication when none of
+     * the visit's diagnoses is in Ask. Empty = such prescriptions are not taken.
+     */
+    private String inboundFallbackIcdCodes;
+
+    public String getInboundFallbackIcdCodes() { return inboundFallbackIcdCodes; }
+    public void setInboundFallbackIcdCodes(String inboundFallbackIcdCodes) { this.inboundFallbackIcdCodes = inboundFallbackIcdCodes; }
+
+    /** Time zone of the partner's dates (they come without one). */
+    private String inboundTimeZone = "Asia/Riyadh";
+
+    public boolean isInboundCreateVisits() { return inboundCreateVisits; }
+    public void setInboundCreateVisits(boolean inboundCreateVisits) { this.inboundCreateVisits = inboundCreateVisits; }
+    public java.util.Map<String, Long> getInboundDepartments() { return inboundDepartments; }
+    public void setInboundDepartments(java.util.Map<String, Long> inboundDepartments) { this.inboundDepartments = inboundDepartments; }
+    public Long getInboundDefaultDepartmentId() { return inboundDefaultDepartmentId; }
+    public void setInboundDefaultDepartmentId(Long inboundDefaultDepartmentId) { this.inboundDefaultDepartmentId = inboundDefaultDepartmentId; }
+    public String getInboundTimeZone() { return inboundTimeZone; }
+    public void setInboundTimeZone(String inboundTimeZone) { this.inboundTimeZone = inboundTimeZone; }
+
+    /** true = keep the JSON of every closed visit (patient_encounter_export), for the pull API and the channels. */
+    private boolean visitRecord = false;
 
     /** Main folder on the shared server; each closed visit goes to <folder>/<askId>/<askId>#<partnerId>#<visit>.json. Empty = off. */
     private String visitFolder;
 
-    /** How often visits still waiting for their file are tried again. */
+    /** How often visits not yet delivered to a channel are tried again. */
     private long visitRetryMs = 300000;
 
+    public boolean isVisitRecord() { return visitRecord; }
+    public void setVisitRecord(boolean visitRecord) { this.visitRecord = visitRecord; }
     public String getVisitFolder() { return visitFolder; }
     public void setVisitFolder(String visitFolder) { this.visitFolder = visitFolder; }
-    public boolean isVisitExportOn() { return visitFolder != null && !visitFolder.isBlank(); }
+    public boolean isVisitFolderOn() { return visitFolder != null && !visitFolder.isBlank(); }
+    /** Visits are kept when asked for, and always when a channel needs them. */
+    public boolean isVisitRecordOn() { return visitRecord || isVisitFolderOn() || isVisitApiOn(); }
     public long getVisitRetryMs() { return visitRetryMs; }
     public void setVisitRetryMs(long visitRetryMs) { this.visitRetryMs = visitRetryMs; }
     public Long getDefaultFacilityId() { return defaultFacilityId; }
@@ -107,5 +162,7 @@ public class PartnerProperties {
     public int getConnectTimeoutMs() { return connectTimeoutMs; }
     public void setConnectTimeoutMs(int connectTimeoutMs) { this.connectTimeoutMs = connectTimeoutMs; }
     public int getReadTimeoutMs() { return readTimeoutMs; }
+    public int getVisitApiReadTimeoutMs() { return visitApiReadTimeoutMs; }
+    public void setVisitApiReadTimeoutMs(int visitApiReadTimeoutMs) { this.visitApiReadTimeoutMs = visitApiReadTimeoutMs; }
     public void setReadTimeoutMs(int readTimeoutMs) { this.readTimeoutMs = readTimeoutMs; }
 }

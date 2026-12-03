@@ -16,8 +16,9 @@ import java.io.Serializable;
 import java.time.Instant;
 
 /**
- * A closed visit whose JSON goes to the patient's folder on the shared server (one row per visit).
- * PENDING until the file is written, then WRITTEN; closing the visit again makes it PENDING again.
+ * The JSON of a closed visit, kept so it can be delivered (one row per visit). Closing the visit again (an amendment)
+ * rebuilds it and gives it a new {@code changeSeq}, so the partner's pull sees it again. Where each visit has been
+ * delivered is in {@link PatientEncounterDelivery}.
  */
 @Entity
 @Table(name = "patient_encounter_export")
@@ -27,9 +28,6 @@ import java.time.Instant;
 @AllArgsConstructor
 @Builder
 public class PatientEncounterExport implements Serializable {
-
-    public static final String PENDING = "PENDING";
-    public static final String WRITTEN = "WRITTEN";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -41,31 +39,16 @@ public class PatientEncounterExport implements Serializable {
     @Column(name = "patient_id", nullable = false)
     private Long patientId;
 
-    @Column(name = "status", nullable = false, length = 20)
-    private String status;
-
     /** The visit JSON, built when the visit was closed. */
     @Column(name = "payload", columnDefinition = "text")
     private String payload;
 
-    @Column(name = "file_path", length = 500)
-    private String filePath;
-
-    @Builder.Default
-    @Column(name = "attempts", nullable = false)
-    private int attempts = 0;
-
-    @Column(name = "last_error", length = 500)
-    private String lastError;
-
-    @Column(name = "last_attempt_at")
-    private Instant lastAttemptAt;
+    /** Grows every time a visit is (re)closed: the cursor of the pull API. */
+    @Column(name = "change_seq", nullable = false)
+    private Long changeSeq;
 
     @Column(name = "closed_at")
     private Instant closedAt;
-
-    @Column(name = "written_at")
-    private Instant writtenAt;
 
     @Builder.Default
     @Column(name = "created_date", nullable = false, updatable = false)

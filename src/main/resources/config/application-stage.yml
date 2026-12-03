@@ -68,6 +68,20 @@ nahdi:
 application:
   asklepios-application-url: http://asklepios.nereuscloud.de//#
 
+  # Demo: keep the JSON of every closed visit, so the partner can pull it (/api/patient/partner/visits)
+  integration:
+    partner:
+      visit-record: ${PARTNER_VISIT_RECORD:true}
+      # visits received from the partner become closed Ask visits; demo department ids
+      inbound-create-visits: ${PARTNER_INBOUND_CREATE_VISITS:true}
+      inbound-default-department-id: ${PARTNER_INBOUND_DEFAULT_DEPARTMENT_ID:3}   # Family Medicine
+      inbound-fallback-icd-codes: ${PARTNER_INBOUND_FALLBACK_ICD_CODES:R69,Z00.0}   # Illness unspecified, else General medical examination
+      inbound-departments:
+        "[emergency department]": 2   # Urgent Care
+        "[emergency]": 2
+        "[general clinic]": 3   # Family Medicine
+        "[dental clinic]": 7   # Dental Clinics
+
   # Demo: no Nami point-of-sale terminals (127.0.0.1:9 goes nowhere; an empty url breaks the clients)
   pos:
     nami:

@@ -1,6 +1,6 @@
 package com.dazzle.asklepios.integration.story;
 
-import com.dazzle.asklepios.integration.encounterexport.EncounterExportWriter;
+import com.dazzle.asklepios.integration.encounterexport.FolderVisitChannel;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.http.HttpStatus;
 
@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
 
 /**
  * Where the encounter export of a Story is kept, and under which name. The rules are the ones of the existing
- * {@link EncounterExportWriter} (the naming agreed with the partner), so there is one file per encounter however it
+ * {@link FolderVisitChannel} (the naming agreed with the partner), so there is one file per encounter however it
  * was saved:
  *
  * <pre>
@@ -65,12 +65,12 @@ final class StoryFiles {
         if (encounterId == null) {
             throw invalid("The export has no encounter id (encounter.id), which a Story always needs.");
         }
-        String visit = EncounterExportWriter.visitName(text(export.path("encounter").path("encounterNumber")), encounterId);
-        String safeVisit = EncounterExportWriter.safe(visit);
+        String visit = FolderVisitChannel.visitName(text(export.path("encounter").path("encounterNumber")), encounterId);
+        String safeVisit = FolderVisitChannel.safe(visit);
         if (safeVisit.isBlank() || safeVisit.chars().allMatch(c -> c == '_')) {
             throw invalid("The encounter number (encounter.encounterNumber) has no usable characters.");
         }
-        return new Names(ask, apex, safeVisit, EncounterExportWriter.fileName(ask, apex, visit));
+        return new Names(ask, apex, safeVisit, FolderVisitChannel.fileName(ask, apex, visit));
     }
 
     /**
@@ -93,7 +93,7 @@ final class StoryFiles {
                 continue;
             }
             boolean apexLess = names.apexPatientId() != null && other.getFileName().toString().equals(
-                    EncounterExportWriter.fileName(names.askPatientId(), null, names.visit()));
+                    FolderVisitChannel.fileName(names.askPatientId(), null, names.visit()));
             if (!apexLess) {
                 throw new StoryException("storage", HttpStatus.CONFLICT,
                         "This encounter is already saved under a different APEX patient id; nothing was overwritten.");

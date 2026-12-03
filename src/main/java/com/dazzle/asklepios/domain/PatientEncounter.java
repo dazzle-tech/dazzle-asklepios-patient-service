@@ -111,6 +111,14 @@ public class PatientEncounter extends AbstractAuditingEntity<Long> implements Se
     @Column(name = "origin_type", length = 255)
     private String originType;
 
+    /** Where the visit was recorded: null = in Ask, PARTNER = received from the partner hospital system. */
+    @Column(name = "source", length = 20)
+    private String source;
+
+    /** The visit id in the partner system, for visits received from it. */
+    @Column(name = "partner_encounter_id", length = 100)
+    private String partnerEncounterId;
+
     @Column(name = "origin_name", length = 255)
     private String originName;
 

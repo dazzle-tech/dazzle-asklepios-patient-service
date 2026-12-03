@@ -296,12 +296,12 @@ public class PartnerPatientSender {
         try {
             ResponseEntity<String> response;
             try {
-                response = post(body, token(false));
+                response = post(properties.getRegisterPath(), body, token(false));
             } catch (RestClientResponseException e) {
                 if (e.getStatusCode().value() != 401 || !properties.isLoginConfigured()) {
                     throw e;
                 }
-                response = post(body, token(true));   // token expired early: log in again once
+                response = post(properties.getRegisterPath(), body, token(true));   // token expired early: log in again once
             }
             JsonNode answer = parse(response.getBody());
             if (answer != null && answer.path("success").asBoolean(false)) {
@@ -326,15 +326,35 @@ public class PartnerPatientSender {
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
             return new SendResult(reason, "HTTP " + e.getStatusCode().value() + " " + e.getResponseBodyAsString());
         } catch (Exception e) {
-            String reason = "partner not reachable: " + e.getMessage();
+            String reason = "partner not reachable: "
+                    + com.dazzle.asklepios.integration.encounterexport.VisitExportService.describe(e);
             LOG.warn("[PARTNER] {} patientId={} {}", messageType, patientId, reason);
             return new SendResult(reason, reason);
         }
     }
 
-    private ResponseEntity<String> post(String body, String token) {
-        RestClient.RequestBodySpec request = client().post()
-                .uri(properties.getRegisterPath())
+    /**
+     * Posts a JSON body to another path of the partner, with the same login (logs in again once on 401).
+     * Used by the visit channel. Throws on HTTP errors and when the login fails.
+     */
+    public ResponseEntity<String> postJson(String path, String body) {
+        try {
+            return post(visitClient(), path, body, token(false));
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() != 401 || !properties.isLoginConfigured()) {
+                throw e;
+            }
+            return post(visitClient(), path, body, token(true));
+        }
+    }
+
+    private ResponseEntity<String> post(String path, String body, String token) {
+        return post(client(), path, body, token);
+    }
+
+    private ResponseEntity<String> post(RestClient client, String path, String body, String token) {
+        RestClient.RequestBodySpec request = client.post()
+                .uri(path)
                 .contentType(MediaType.APPLICATION_JSON);
         if (token != null) {
             request = request.header(properties.getTokenHeader(), properties.getTokenPrefix() + token);
@@ -536,6 +556,24 @@ public class PartnerPatientSender {
         if (scheduler != null) {
             scheduler.shutdownNow();
         }
+    }
+
+    private volatile RestClient visitRestClient;
+
+    /** Same partner, longer read timeout (visit-api-read-timeout-ms). */
+    private RestClient visitClient() {
+        RestClient c = visitRestClient;
+        if (c == null) {
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+            factory.setConnectTimeout(properties.getConnectTimeoutMs());
+            factory.setReadTimeout(properties.getVisitApiReadTimeoutMs());
+            c = restClientBuilder.clone()
+                    .baseUrl(properties.getBaseUrl().replaceAll("/+$", ""))
+                    .requestFactory(factory)
+                    .build();
+            visitRestClient = c;
+        }
+        return c;
     }
 
     private RestClient client() {
