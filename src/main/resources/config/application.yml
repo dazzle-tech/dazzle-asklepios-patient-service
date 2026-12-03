@@ -300,3 +300,8 @@ application:
       inbound-fallback-icd-codes: ${PARTNER_INBOUND_FALLBACK_ICD_CODES:}
       # partner department name (lower case) -> Ask department id, per environment (see application-stage.yml);
       # a name equal to an Ask department name needs no entry
+    # Story: encounter export -> SOMALUS AI service (PatientStoryAgent) -> prepared JSON, kept under the SOMALUS patients folder.
+    story:
+      files-dir: "${PATIENTS_FILES_ROOT:C:\\Users\\SS\\Desktop\\Somalus-Workspace\\somalus-backend\\files\\patients}"   # local development default
+      ai-base-url: ${SOMALUS_AI_BASE_URL:http://localhost:8037}
+      ai-load-path: ${SOMALUS_AI_LOAD_PATH:/api/v1/patients/{askPatientId}/load}
