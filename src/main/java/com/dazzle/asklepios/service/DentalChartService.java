@@ -1,6 +1,7 @@
 package com.dazzle.asklepios.service;
 
 import com.dazzle.asklepios.client.setup.DentalChartAgeRuleClient;
+import com.dazzle.asklepios.client.setup.dto.DentalActionSetupDTO;
 import com.dazzle.asklepios.client.setup.dto.DentalChartAgeRuleDTO;
 import com.dazzle.asklepios.domain.DentalChart;
 import com.dazzle.asklepios.domain.DentalChartTooth;
@@ -270,8 +271,9 @@ public class DentalChartService {
     }
 
     /**
-     * New chart for a later visit: the tooth inventory and the complete numbering snapshot come from
-     * the source chart. No findings, actions, logs, notes or missing state are carried forward.
+     * New chart for a later visit: inventory, missing state and the complete numbering snapshot come
+     * from the source chart. Only persistent conditions are carried as existing findings; performed
+     * actions, action logs and progress notes stay on the source chart (Previous Chart).
      */
     private DentalChartResponseDTO createChartFromPreviousChart(PatientEncounter encounter, DentalChart source) {
         List<DentalChartTooth> sourceTeeth = dentalChartToothRepository.findByChartIdAndInventoryStatus(
@@ -301,21 +303,69 @@ public class DentalChartService {
                         .build()
         );
 
-        // Every visit starts untouched: only the tooth inventory is reused. Nothing recorded on the
-        // source chart (conditions, treatments, actions, missing state) is copied; it stays on the
-        // source chart and is reachable through Previous Charts.
+        Map<String, DentalChartTooth> newByNumber = new HashMap<>();
         for (DentalChartTooth sourceTooth : sourceTeeth) {
-            dentalChartToothRepository.save(
+            DentalChartTooth created = dentalChartToothRepository.save(
                     DentalChartTooth.builder()
                             .chartId(newChart.getId())
                             .toothNumber(sourceTooth.getToothNumber())
-                            .missing(false)
+                            .missing(sourceTooth.isMissing())
                             .build()
             );
+            newByNumber.put(created.getToothNumber(), created);
         }
         dentalChartToothRepository.flush();
 
+        carryForwardPersistentConditions(sourceTeeth, newByNumber);
         return assembleChart(newChart);
+    }
+
+    /**
+     * Persistent conditions keep their clinical meaning as existing findings on the same tooth.
+     * Actions that are already existing findings, and CONDITION-type actions, qualify; performed
+     * treatments do not (they remain on the source chart and are never re-recorded as new work).
+     */
+    private void carryForwardPersistentConditions(
+            List<DentalChartTooth> sourceTeeth,
+            Map<String, DentalChartTooth> newByNumber
+    ) {
+        Map<Long, Boolean> conditionByAction = new HashMap<>();
+        for (DentalChartTooth sourceTooth : sourceTeeth) {
+            DentalChartTooth target = newByNumber.get(sourceTooth.getToothNumber());
+            if (target == null) {
+                continue;
+            }
+            for (ToothAction sourceAction : toothActionRepository.findByToothIdAndCancelledFalse(sourceTooth.getId())) {
+                boolean persistent = sourceAction.isExisting() || conditionByAction.computeIfAbsent(
+                        sourceAction.getDentalActionId(),
+                        id -> {
+                            DentalActionSetupDTO action = dentalActionHelper.getDentalAction(id);
+                            return action != null && "CONDITION".equalsIgnoreCase(action.type());
+                        }
+                );
+                if (!persistent) {
+                    continue;
+                }
+                toothActionRepository.save(
+                        ToothAction.builder()
+                                .toothId(target.getId())
+                                .dentalActionId(sourceAction.getDentalActionId())
+                                .note(sourceAction.getNote())
+                                .surface(sourceAction.getSurface())
+                                .existing(true)
+                                .carriedFromActionId(sourceAction.getCarriedFromActionId() != null
+                                        ? sourceAction.getCarriedFromActionId()
+                                        : sourceAction.getId())
+                                .sourcePlannedTreatmentId(sourceAction.getSourcePlannedTreatmentId())
+                                .imageName(sourceAction.getImageName())
+                                .toothNumber(sourceAction.getToothNumber())
+                                .anesthesiaUsed(sourceAction.getAnesthesiaUsed())
+                                .dose(sourceAction.getDose())
+                                .cancelled(false)
+                                .build()
+                );
+            }
+        }
     }
 
     private DentalChartAgeRuleDTO resolveActiveSetupRule(Patient patient, PatientEncounter encounter) {

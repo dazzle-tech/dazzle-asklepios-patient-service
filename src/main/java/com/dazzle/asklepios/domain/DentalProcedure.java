@@ -47,13 +47,11 @@ public class DentalProcedure extends AbstractAuditingEntity<Long> implements Ser
     private PatientEncounter encounter;
 
     @Convert(converter = ToothNumberListConverter.class)
-    // Empty (stored as null) when the procedure is for all teeth.
-    @Column(name = "tooth_number", columnDefinition = "TEXT")
+    @Column(name = "tooth_number", nullable = false, columnDefinition = "TEXT")
     @Builder.Default
     private List<String> toothNumbers = new ArrayList<>();
 
-    // Null when the procedure is for all teeth.
-    @Column(name = "surface")
+    @Column(name = "surface", nullable = false)
     private String surface;
 
     @Column(name = "anesthesia_used")

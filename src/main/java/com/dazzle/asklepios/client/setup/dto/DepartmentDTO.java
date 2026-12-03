@@ -16,9 +16,7 @@ public record DepartmentDTO(
         Boolean isActive,
         Integer defaultDurationMinutes,
         Boolean assignPractitionerOnVisitStart,
-        List<WorkingDayJson> workingDays,
-        Boolean teleconsultationEnabled,
-        Boolean requireBilling
+        List<WorkingDayJson> workingDays
 
 ) {
 

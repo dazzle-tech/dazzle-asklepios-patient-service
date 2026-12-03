@@ -128,10 +128,11 @@ public class WaseelEligibilityCheckService {
                     WaseelEligibilityRejectionInterpreter.fromResponse(response, objectMapper);
             if (rejection.isPresent()) {
                 LOG.warn(
-                        "[WASEEL_ELIGIBILITY] Rejected patientId={} patientInsuranceId={} destinationId={}",
+                        "[WASEEL_ELIGIBILITY] Rejected patientId={} patientInsuranceId={} destinationId={} response={}",
                         patient.getId(),
                         insurance.getId(),
-                        waseelRequest.destinationId()
+                        waseelRequest.destinationId(),
+                        log.getResponseJson()
                 );
                 throw notEligible(
                         rejection.get().message(),

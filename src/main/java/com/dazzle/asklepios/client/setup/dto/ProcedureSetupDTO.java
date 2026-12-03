@@ -22,12 +22,6 @@ public record ProcedureSetupDTO(
         Currency currency,
         BigDecimal price,
         Long billingRuleId,
-        List<String> relatedSurfaces,
-        Boolean appliesToAllTeeth
+        List<String> relatedSurfaces
 ) {
-
-    /** A dental procedure for the whole mouth: no teeth and no surface are chosen. */
-    public boolean isForAllTeeth() {
-        return Boolean.TRUE.equals(appliesToAllTeeth);
-    }
 }

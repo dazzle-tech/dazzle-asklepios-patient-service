@@ -5,7 +5,6 @@ import com.dazzle.asklepios.config.CRLFLogConverter;
 import com.dazzle.asklepios.config.Constants;
 import com.dazzle.asklepios.integration.nahdi.config.NahdiProperties;
 import com.dazzle.asklepios.integration.waseel.config.WaseelApiProperties;
-import com.dazzle.asklepios.integration.zatca.config.ZatcaProperties;
 import jakarta.annotation.PostConstruct;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -26,7 +25,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 
-@EnableConfigurationProperties({WaseelApiProperties.class , NamiProperties.class, NahdiProperties.class, ZatcaProperties.class})
+@EnableConfigurationProperties({WaseelApiProperties.class , NamiProperties.class, NahdiProperties.class})
 @SpringBootApplication
 @EnableCaching
 @EnableFeignClients

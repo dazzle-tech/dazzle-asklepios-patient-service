@@ -173,27 +173,6 @@ class EligibilityContractRulesTest {
         assertThat(general.patientMaximumCopayment()).isEqualByComparingTo("75");
     }
 
-    @Test
-    void thePolicyMaxcopayIsTheVisitCapNotAPerServiceCap() {
-        List<InsuranceBenefitRule> rules = rules(LIFETIME_POLICY);
-
-        InsuranceBenefitRule policyCopay = rules.stream()
-                .filter(rule -> !rule.globalDefault() && "Policy copay".equals(rule.itemName()))
-                .findFirst()
-                .orElseThrow();
-
-        assertThat(EligibilityContractRules.visitCopaymentCap(rules))
-                .hasValueSatisfying(cap -> assertThat(cap).isEqualByComparingTo("75"));
-        assertThat(EligibilityContractRules.isPolicyCopay(policyCopay)).isTrue();
-        assertThat(EligibilityContractRules.isPolicyCopay(
-                EligibilityContractRules.copaymentFor(rules, EligibilityBenefitScope.DENTAL, IN).orElseThrow())).isFalse();
-    }
-
-    @Test
-    void withoutAPolicyCopayThereIsNoEligibilityVisitCap() {
-        assertThat(EligibilityContractRules.visitCopaymentCap(rules(ANNUAL_POLICY))).isEmpty();
-    }
-
     // ---- limits ----
 
     @Test

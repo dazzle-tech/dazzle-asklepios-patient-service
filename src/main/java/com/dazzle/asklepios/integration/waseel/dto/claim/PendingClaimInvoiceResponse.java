@@ -3,7 +3,6 @@ package com.dazzle.asklepios.integration.waseel.dto.claim;
 import com.dazzle.asklepios.domain.Patient;
 import com.dazzle.asklepios.domain.PatientEncounter;
 import com.dazzle.asklepios.domain.enumeration.EncounterType;
-import com.dazzle.asklepios.domain.enumeration.waseelIntegration.PendingClaimHistory;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimSubType;
 import com.dazzle.asklepios.domain.enumeration.waseelIntegration.WaseelClaimType;
 
@@ -28,9 +27,6 @@ public record PendingClaimInvoiceResponse(
         Integer matchingItemCount,
         BigDecimal matchingNetAmount,
         boolean selectable,
-        /** The invoice's last claim under this claim type and how it ended. */
-        PendingClaimHistory claimHistory,
-        String claimHistoryLabel,
-        /** Why the last claim came back (payer reason or return note); null for a new invoice. */
-        String claimHistoryMessage
+        boolean rejectedClaim,
+        String rejectionMessage
 ) {}

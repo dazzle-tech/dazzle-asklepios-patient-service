@@ -1,6 +1,7 @@
 package com.dazzle.asklepios.service.dto.dentalProcedure;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 
 import java.io.Serializable;
@@ -9,9 +10,8 @@ import java.util.List;
 
 public record DentalProcedureUpdateDTO(
         @NotNull Long id,
-        // Required unless the procedure is for all teeth (checked against the procedure setup).
-        List<@NotBlank String> toothNumbers,
-        String surface,
+        @NotEmpty List<@NotBlank String> toothNumbers,
+        @NotNull String surface,
         String anesthesiaUsed,
         BigDecimal dose,
         String unit,

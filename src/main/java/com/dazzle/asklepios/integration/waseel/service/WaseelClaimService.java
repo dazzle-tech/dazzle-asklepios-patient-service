@@ -22,8 +22,6 @@ import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
-import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -40,8 +38,6 @@ public class WaseelClaimService {
     private final WaseelTokenService tokenService;
     private final WaseelApiProperties properties;
     private final ObjectMapper objectMapper;
-
-    private static final DateTimeFormatter CLAIM_SEARCH_DATE = DateTimeFormatter.ofPattern("yyyy/MM/dd");
 
     /**
      * Returns existing upload IDs when the extraction/upload name is already taken.
@@ -279,62 +275,36 @@ public class WaseelClaimService {
     /**
      * Loads claim transaction details from Waseel (status, disposition, validation errors).
      */
-    /**
-     * Claims Waseel holds for one payer within a claim period, in a single call.
-     * Waseel expects the period dates as {@code yyyy/MM/dd}.
-     */
-    public JsonNode searchClaims(String payerNphiesId, LocalDate fromDate, LocalDate toDate) {
+    public String searchClaimByProvClaimNo(String provClaimNo) {
         String token = tokenService.getToken();
 
         String url = UriComponentsBuilder
-                .fromHttpUrl(properties.baseUrl())
-                .path("/nphies-rest-claim-external/providers/{providerId}/external/claimSearch")
-                .buildAndExpand(properties.providerId())
-                .encode()
+                .fromHttpUrl(properties.baseUrl()
+                        + "/nphies-rest-external/providers/"
+                        + properties.providerId()
+                        + "/external/claim")
+                .queryParam("provClaimNo", provClaimNo)
                 .toUriString();
 
-        Map<String, Object> body = Map.of(
-                "claimCriteria", Map.of(
-                        "payerNphiesId", payerNphiesId,
-                        "claimPeriod", Map.of(
-                                "fromDate", CLAIM_SEARCH_DATE.format(fromDate),
-                                "toDate", CLAIM_SEARCH_DATE.format(toDate)
-                        )
-                )
-        );
+        HttpEntity<Void> entity = new HttpEntity<>(buildHeaders(token));
 
         try {
-            log.info("[CLAIM_SEARCH] url={} payerNphiesId={} from={} to={}", url, payerNphiesId, fromDate, toDate);
+            log.info("========== WASEEL CLAIM SEARCH ==========");
+            log.info("URL: {}", url);
+            log.info("=========================================");
+
             ResponseEntity<String> response = restTemplate.exchange(
                     url,
-                    HttpMethod.POST,
-                    new HttpEntity<>(objectMapper.writeValueAsString(body), buildHeaders(token)),
+                    HttpMethod.GET,
+                    entity,
                     String.class
             );
-            String responseBody = response.getBody();
-            if (responseBody == null || responseBody.isBlank()) {
-                return null;
-            }
-            if (!isJson(responseBody)) {
-                log.info("[CLAIM_SEARCH] No claims returned payerNphiesId={} from={} to={} message={}",
-                        payerNphiesId, fromDate, toDate, responseBody.trim());
-                return null;
-            }
-            return objectMapper.readTree(responseBody);
+            return response.getBody();
+
         } catch (HttpStatusCodeException ex) {
             logWaseelError("CLAIM_SEARCH", ex, null);
             throw ex;
-        } catch (JsonProcessingException ex) {
-            throw new IllegalStateException("Failed to read Waseel claim search", ex);
         }
-    }
-
-    /**
-     * Waseel answers a claim search without matches with a plain text message instead of JSON.
-     */
-    private boolean isJson(String body) {
-        String trimmed = body.trim();
-        return trimmed.startsWith("{") || trimmed.startsWith("[");
     }
 
     private HttpHeaders buildHeaders(String token) {

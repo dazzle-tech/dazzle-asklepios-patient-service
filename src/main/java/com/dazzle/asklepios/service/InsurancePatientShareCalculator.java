@@ -376,7 +376,6 @@ public class InsurancePatientShareCalculator {
     /**
      * Patient share from the patient-level eligibility contract: the copayment of the line scope
      * (dental, medicines, outpatient, policy) in the visit network, e.g. 20% with at most 75 per service.
-     * The policy copay maximum (maxcopay) is not a per-line cap: the visit tracker applies it to the visit.
      * Empty when the insurance has no contract in force yet; the older benefit rules then apply.
      */
     private Optional<InsuranceSplit> eligibilityContractSplit(
@@ -401,13 +400,10 @@ public class InsurancePatientShareCalculator {
                 copayment.get().patientCopaymentPercentage(),
                 copayment.get().patientMaximumCopayment()
         );
-        BigDecimal perServiceCap = EligibilityContractRules.isPolicyCopay(copayment.get())
-                ? null
-                : copayment.get().patientMaximumCopayment();
         return Optional.of(insuranceCalculationService.calculateSplit(
                 normalizedNet,
                 copayment.get().patientCopaymentPercentage(),
-                perServiceCap
+                copayment.get().patientMaximumCopayment()
         ));
     }
 
@@ -623,27 +619,14 @@ public class InsurancePatientShareCalculator {
     }
 
     /**
-     * The most the patient pays in one visit. The eligibility policy copay maximum (maxcopay) comes
-     * first, as Waseel applies it; the CCHI / insurance maxLimit is the fallback. NPHIES contracts do not
-     * read the eligibility contract.
+     * CCHI / insurance maxLimit is a visit pool, not a per-service cap.
      */
     private BigDecimal resolveVisitMaxLimit(PatientInsurance insurance) {
         if (insurance == null) {
             return null;
         }
 
-        return eligibilityVisitCopaymentCap(insurance)
-                .orElseGet(() -> firstPositive(insurance.getMaxLimit()));
-    }
-
-    private Optional<BigDecimal> eligibilityVisitCopaymentCap(PatientInsurance insurance) {
-        if (insurance.getId() == null
-                || usesNphiesContractRules(insurance)
-                || !isWaseelCoverage(insurance)) {
-            return Optional.empty();
-        }
-
-        return EligibilityContractRules.visitCopaymentCap(eligibilityContractReader.activeRules(insurance));
+        return firstPositive(insurance.getMaxLimit());
     }
 
     private boolean visitLevelMaxEqualsPerServiceCap(
